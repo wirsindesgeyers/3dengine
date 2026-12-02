@@ -1,0 +1,10 @@
+name = "ai_image"
+entry = "main.py"
+env = "gpu"   # stdlib + Pillow only: calls the image API configured in Ajustes
+pythonpath = ["."]
+inputs = ["text/prompt", "image/rgb", "image/rgba"]
+outputs = ["image/rgb"]
+ram_soft_limit_mb = 2000
+ram_hard_limit_mb = 3000
+timeout_s = 420
+stall_timeout_s = 400

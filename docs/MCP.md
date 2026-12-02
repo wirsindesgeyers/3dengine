@@ -1,0 +1,93 @@
+# 3dengine MCP Server
+
+Conecte qualquer cliente compatível com **Model Context Protocol (MCP)** — Claude Code, Claude Desktop, Cursor, Windsurf, Codex, Antigravity, Gemini CLI, VS Code — ao servidor local do 3dengine.
+
+## Por que usar o MCP?
+
+- **Visão nativa (`ImageContent`)**: `create_model`, `wait_job`, `inspect_model` e `fetch_reference_image` já devolvem as imagens na própria resposta (render 3D em 4 vistas `frente | 3/4 de cima | lado direito | costas`, `imagem_base_do_3d`, mapa do corpo com grade `0..1` e poses de teste rotuladas). A IA enxerga e julga o resultado automaticamente.
+- **Ações estruturadas diretas**: em vez de mandar texto solto para um segundo LLM interpretar (`chat`), a IA chama ferramentas tipadas diretamente (`clean_model`, `retexture_model`, `edit_model_image`, `rig_model`, `stylize_model`, `reprocess_model`, `regenerate_model`, `retry_job`, `rename_model`, `export_model`).
+- **Prevenção da "cara de difusão"**: as instruções, resources, prompts e schemas do servidor orientam a IA a escolher `visual="geometrico"` (pintura ortogonal por face pela IA de imagem) para objetos hard-surface, `reference_images` para orgânicos/personagens e 1 objeto isolado por chamada.
+- **Auto-start e fila compartilhada**: o MCP conversa via HTTP com o servidor FastAPI (`http://127.0.0.1:8000`) e sobe o servidor automaticamente se estiver parado. Tudo aparece ao vivo na interface web.
+
+## Configuração rápida
+
+Gere a configuração exata com os caminhos desta pasta:
+
+```powershell
+3de mcp-config                      # JSON genérico (Claude Desktop, Cursor, Windsurf, Antigravity)
+3de mcp-config --client claude-code # comando pronto do Claude Code
+3de mcp-config --client codex       # bloco TOML do Codex
+```
+
+### JSON padrão (`mcpServers`)
+
+```json
+{
+  "mcpServers": {
+    "3dengine": {
+      "command": "C:\\caminho\\para\\3dengine\\3de-mcp.cmd",
+      "args": [],
+      "env": {
+        "ENGINE3D_URL": "http://127.0.0.1:8000"
+      }
+    }
+  }
+}
+```
+
+### Transporte HTTP opcional
+
+Para conectar clientes via URL (`streamable-http` ou `sse`):
+
+```powershell
+.\3de-mcp.cmd --transport streamable-http --host 127.0.0.1 --port 8001
+```
+
+## Ferramentas expostas (25)
+
+### Sistema, armazenamento e projetos
+- `get_status` — verifica servidor, GPU/VRAM, LLM, Visão, gerador de imagem, provedores com chave salva, Blender, pacote de modelos e fila.
+- `manage_storage` — verifica uso de disco (modelos, criações, caches) e opcionalmente limpa caches reconstruíveis (`clean_cache=True`).
+- `list_projects` — lista projetos, destino (`roblox`, `godot`, `unity`, `print3d`, `free`), visual padrão e contagem.
+- `get_project` — lê as configurações completas e os modelos recentes de um projeto.
+- `create_project` — cria um projeto com padrões de engine/visual.
+- `update_project` — altera nome, visual padrão, destino, estilo, esqueleto ou orçamento de triângulos de um projeto.
+- `delete_project` — apaga um projeto e seus modelos (exige `confirm=True`).
+
+### Referências e criação
+- `fetch_reference_image` — baixa uma imagem da web, valida o formato e já devolve a imagem inline para conferência.
+- `create_model` — cria um modelo 3D (referências + prompt, `visual="geometrico"` hard-surface, imagem/malha direta ou só texto). Aceita também `texture_size`, `remove_bg`, `seed` e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
+
+### Acompanhamento e inspeção visual
+- `list_models` — lista os modelos/jobs recentes com estado, métricas e próximos passos.
+- `get_model` — lê metadados completos, parâmetros, estágios e erros de um job sem disparar render no Blender.
+- `wait_job` — acompanha um job em andamento enviando progresso e devolve o render 3D quando termina.
+- `inspect_model` — devolve métricas completas + imagens inline: render 3D em 4 vistas, imagem base 2D, mapa do corpo com grade `0..1` e poses de teste.
+
+### Refinamento direto (sem telefone sem fio)
+- `clean_model` — apaga pedaços soltos/flutuantes (ou encostados dentro de `box=[x0,y0,x1,y1]`).
+- `retexture_model` — repinta a textura na mesma malha (inclusive no modo `geometrico` por face). Com `ai_back=True` no `geometrico`, a IA de imagem desenha antes uma folha com os 4 lados e cada lado é pintado a partir do seu painel (+1 chamada; lados consistentes entre si).
+- `edit_model_image` — edita o conteúdo da imagem base via IA de imagem e reconstrói o 3D.
+- `rig_model` — cria ou refaz o esqueleto automático (`auto`, `humanoid` R15, `bird` para aves/galinhas ou `quadruped` para 4 patas) + animações (incluindo `Fly` para aves), usando opcionalmente a camada multimodal `vision` (`ai_rig=True`), `regions` da grade `0..1` e `arm_lift="low"`.
+- `stylize_model` — aplica ou remove estilo retrô (`psx`, `pixel`, `lowres`, `none`) sem refazer malha nem esqueleto.
+- `reprocess_model` — altera orçamento de triângulos (`target_tris`) e modo facetado (`flat`) a partir da malha densa.
+- `regenerate_model` — gera nova semente (`variation`) ou mais detalhe de forma (`quality`).
+
+### Exportação e ciclo de vida
+- `export_model` — exporta em `glb`, `roblox` (studs + R15), `godot` (`SkeletonProfileHumanoid`), `fbx_lod` (Unity Humanoid + LODs), `unreal` (UE Mannequin + LODs + `UCX_`), `fbx`, `obj`, `gltf`, `stl`, `ply` ou `usdz`.
+- `rename_model` — renomeia o modelo e todas as suas versões derivadas.
+- `retry_job` — reenvia um job que falhou ou foi cancelado com os mesmos parâmetros.
+- `cancel_job` — cancela um job na fila ou em execução.
+- `delete_model` — apaga um job (ou todas as versões com `delete_all_versions=True`; exige `confirm=True`).
+
+## Resources e Prompts embutidos
+- Resource `3dengine://guide/workflow` — guia completo de planejamento, visuais e inspeção.
+- Resource `3dengine://guide/visuals` — presets exatos de `LOOKS`, `TARGETS`, `rig_follow_targets` e formatos de exportação.
+- Resource `3dengine://guide/pipelines` — lista todos os pipelines e estágios registrados no backend.
+- Resource `3dengine://guide/troubleshooting` — soluções rápidas para os problemas mais comuns.
+- Prompt `create_game_asset` — template guiado para criar um asset pronto para jogo.
+- Prompt `fix_3d_model` — template guiado para inspecionar e corrigir defeitos num modelo pronto.
+
+## Garantia de paridade com o backend (CI)
+
+O teste [test_mcp_contract.py](../backend/tests/test_mcp_contract.py) roda no `pytest` local e no GitHub Actions: ele falha automaticamente se uma nova rota `/api/*`, ação em `derive()`, visual em `LOOKS`, formato em `EXPORT_FORMATS`, parâmetro de `POST /api/jobs` ou ferramenta sem documentação for adicionada sem atualizar o MCP e esta documentação.

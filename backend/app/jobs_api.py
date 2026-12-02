@@ -1,0 +1,849 @@
+"""Job creation and everything derived from a finished job (texture, rig, variations,
+chat edits, export). Registered on the app by create_app()."""
+
+from __future__ import annotations
+
+import io
+import random
+import re
+import shutil
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+
+from . import chat as chatmod
+from . import settings as settingsmod
+from .config import IMAGE_EXTS, MAX_UPLOAD_MB, MESH_EXTS, WORKERS_DIR
+from .core.pipeline import choose_pipeline, image_has_transparency
+from .core.queue import PRIORITY_BATCH, PRIORITY_INTERACTIVE, new_job_id
+
+PRESETS = ("", "character", "creature", "object", "lowpoly", "roblox", "print3d")
+RIG_TYPES = ("auto", "humanoid", "bird", "quadruped")
+EXPORT_FORMATS = {  # fmt -> (extension of the download, needs a zip)
+    "glb": (".glb", False),
+    "gltf": (".zip", True),
+    "obj": (".zip", True),
+    "fbx": (".fbx", False),
+    "stl": (".stl", False),
+    "ply": (".ply", False),
+    "usdz": (".usdz", False),
+    "roblox": (".glb", False),  # studs, <=20k tris, 1024 px textures, R15/custom skeleton (see workers/export_blender)
+    "godot": (".glb", False),  # meters, "-convcol" static collision, Godot SkeletonProfileHumanoid
+    "fbx_lod": (".fbx", False),  # Unity: _LOD0.._LOD2 + UCX_ convex collider + Unity Humanoid bones
+    "unreal": (".fbx", False),  # Unreal Engine: Mannequin bones (root/pelvis/upperarm_l...) + LODs + UCX_
+}
+ROBLOX_CHARACTER_STUDS = 5.5  # about an R15 avatar
+
+
+def roblox_height(params: dict) -> str:
+    """Height in studs for the Roblox export ("" = the model's meters at 1 stud = 0.28 m)."""
+    if params.get("height_m"):
+        return f"{float(params['height_m']) / 0.28:.3f}"
+    if params.get("preset") in ("character", "creature", "roblox"):
+        return str(ROBLOX_CHARACTER_STUDS)
+    return ""
+_export_lock = threading.Lock()
+_render_lock = threading.Lock()
+
+
+def parse_box(raw: str | None) -> list[float] | None:
+    if not raw:
+        return None
+    try:
+        v = [float(x) for x in re.split(r"[,\s]+", raw.strip()) if x]
+    except ValueError:
+        raise HTTPException(422, "focus_box deve ser x0,y0,x1,y1") from None
+    if len(v) != 4 or not all(0 <= x <= 1 for x in v) or v[2] <= v[0] or v[3] <= v[1]:
+        raise HTTPException(422, "focus_box deve ser x0,y0,x1,y1 entre 0 e 1")
+    return v
+
+
+def slug(text: str) -> str:
+    s = re.sub(r"[^\w\-]+", "_", text, flags=re.U).strip("_")
+    return (s or "modelo")[:60]
+
+
+THUMB_MAX_BYTES = 2 * 1024 * 1024
+
+
+def register(app: FastAPI, h) -> None:  # h: Harness
+    q = h.queue
+
+    # ------------------------------------------------------------------ helpers
+    def get_done(job_id: str) -> dict:
+        src = h.store.get(job_id)
+        if src is None:
+            raise HTTPException(404, "job não encontrado")
+        if src["status"] != "done":
+            raise HTTPException(409, "o job ainda não terminou")
+        return src
+
+    def file_of(url: str | None) -> Path | None:
+        if not url or not url.startswith("/files/"):
+            return None
+        p = (q.jobs_dir / url.removeprefix("/files/")).resolve()
+        return p if p.is_file() and q.jobs_dir.resolve() in p.parents else None
+
+    def source_image(src: dict) -> Path | None:
+        """The image the model was built from: the one the image API drew (text, reference + text,
+        or an edit, where the upload is only the starting point), else the upload."""
+        for s in (src.get("result") or {}).get("stages", []):
+            if s["worker"] == "ai_image":
+                p = file_of((s.get("artifacts") or [{}])[0].get("url"))
+                if p:
+                    return p
+        name = src.get("input_name")
+        if name and Path(name).suffix.lower() in IMAGE_EXTS:
+            p = q.job_dir(src["id"]) / name
+            if p.is_file():
+                return p
+        return None
+
+    def is_rigged(src: dict) -> bool:
+        return chatmod.rigged(src)
+
+    def is_textured(src: dict) -> bool:
+        return bool((src.get("result") or {}).get("maps"))
+
+    def has_shape(src: dict, depth: int = 0) -> bool:
+        if any(s["worker"] == "shape_hy3d" for s in (src.get("result") or {}).get("stages", [])):
+            return True
+        parent = (src.get("params") or {}).get("source_job")
+        if parent and depth < 10:
+            pj = h.store.get(parent)
+            return bool(pj) and has_shape(pj, depth + 1)
+        return False
+
+    INHERIT = ("flat", "seed", "texture_size", "preset", "description", "prompt", "source_name", "target_tris",
+               "height_m", "octree_resolution", "focus_box", "reference_strength", "reference_colors", "delight",
+               "remove_bg", "style", "ai_back", "regions", "arm_lift", "rig_type", "ai_rig", "texture_style", "paint", "refs")
+
+    def painted_by_faces(src: dict) -> bool:
+        return (src.get("params") or {}).get("paint") == "faces" and is_textured(src)
+
+    def need_image_ai() -> None:
+        if not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
+            raise HTTPException(422, "a pintura por face usa o gerador de imagem: configure um em Ajustes")
+
+    def styled(pipeline: str) -> str:
+        """Drops "+style" when that variant is not registered (custom pipeline sets)."""
+        return pipeline if pipeline in q.pipelines else pipeline.removesuffix("+style")
+
+    def submit_derived(src: dict, pipeline: str, label: str, extra: dict, *, image: Path | None,
+                       seed_from: str | None, drop: tuple = (), batch: bool = False) -> dict:
+        """extra values equal to "@input" become the path of the copied image."""
+        new_id = new_job_id()
+        jdir = q.job_dir(new_id)
+        jdir.mkdir(parents=True)
+        input_name = None
+        if image is not None:  # own copy: thumbnail + survives deleting the source
+            input_name = "input" + image.suffix.lower()
+            shutil.copy2(image, jdir / input_name)
+        sp = src.get("params") or {}
+        params = {k: sp[k] for k in INHERIT if k in sp and k not in drop}
+        params.update(thread=sp.get("thread") or src["id"], parent_job=src["id"], texture=True)
+        if seed_from:
+            params.update(source_job=src["id"], seed_from=seed_from)
+        params.update({k: v for k, v in extra.items() if v is not None})
+        if pipeline in ("style_existing", "clean_existing") and is_rigged(src):
+            params["rigged"] = True  # same skeleton and animations as the source
+        # a styled model keeps its look through repaints and new skeletons
+        if params.get("texture_style") and f"{pipeline}+style" in q.pipelines:
+            pipeline = f"{pipeline}+style"
+        for k, v in params.items():
+            if v == "@input" and input_name:
+                params[k] = str(jdir / input_name)
+        base = re.sub(r"( · [^·]+)+$", "", src.get("title") or src["id"])  # no "a · b · c · d" chains
+        return q.submit(new_id, pipeline, params, input_name=input_name, title=f"{base} · {label}"[:120],
+                        priority=PRIORITY_BATCH if batch else PRIORITY_INTERACTIVE, project_id=src.get("project_id"))
+
+    def derive(src: dict, action: str, p: dict) -> dict:
+        """One action on a finished job -> a new queued job."""
+        rig = "+rig" if is_rigged(src) else ""
+        img = source_image(src)
+        if action == "rig":  # a rigged model is rigged again from its mesh before the skeleton
+            again = is_rigged(src)
+            # fixes add up: the regions of earlier rigs stay, new ones go after them
+            regions = chatmod.clean_regions((src.get("params") or {}).get("regions")) + chatmod.clean_regions(p.get("regions"))
+            arm_lift = p.get("arm_lift") if p.get("arm_lift") in ("normal", "low") else (src.get("params") or {}).get("arm_lift")
+            rig_type = p.get("rig_type") if p.get("rig_type") in RIG_TYPES else (src.get("params") or {}).get("rig_type", "auto")
+            if p.get("rig_type") and p["rig_type"] not in RIG_TYPES:
+                raise HTTPException(422, f"rig_type deve ser um de {', '.join(RIG_TYPES)}")
+            ai_rig = p.get("ai_rig", (src.get("params") or {}).get("ai_rig", True)) is not False
+            extra = {"animations": p.get("animations", True), "regions": regions[-12:] or None,
+                     "arm_lift": arm_lift, "rig_type": rig_type, "ai_rig": ai_rig,
+                     "rigid_islands": p.get("rigid_islands", True) is not False}
+            label = "ajuste do esqueleto" if (p.get("regions") or p.get("arm_lift") or p.get("rig_type")) and again else (
+                "novo esqueleto" if again else "esqueleto")
+            return submit_derived(src, "rig_existing", label, extra, image=img, seed_from="unrigged" if again else "final")
+        if action in ("texture", "retexture"):
+            if img is None:
+                raise HTTPException(422, "só dá para texturizar modelos gerados a partir de uma imagem")
+            if p.get("texture_size") not in (None, 1024, 2048):
+                raise HTTPException(422, "texture_size deve ser 1024 ou 2048")
+            extra = {
+                "texture_size": p.get("texture_size"),
+                "description": p.get("description"),
+                "focus_box": p.get("focus_box"),
+                "reference_colors": p.get("colors") or p.get("reference_colors"),
+                "reference_strength": p.get("strength") or p.get("reference_strength"),
+                "ai_back": p.get("ai_back"),
+            }
+            # a new description decides the focus again instead of the old box
+            drop = ("focus_box",) if p.get("description") and not p.get("focus_box") else ()
+            if painted_by_faces(src):
+                need_image_ai()
+                return submit_derived(src, "faces_existing" + rig, "pintura por face", {"texture_size": p.get("texture_size"),
+                                      "description": p.get("description"), "ai_back": p.get("ai_back")},
+                                      image=img, seed_from="post")
+            return submit_derived(src, "texture_existing" + rig, "textura", extra, image=img, seed_from="post", drop=drop)
+        if action in ("variation", "quality"):
+            if img is None:
+                raise HTTPException(422, "este modelo não veio de uma imagem")
+            alpha = image_has_transparency(img)
+            sp = src.get("params") or {}
+            if painted_by_faces(src):
+                need_image_ai()
+            pipe = choose_pipeline(img.name, alpha, sp.get("remove_bg", "auto"), texture=is_textured(src), rig=bool(rig),
+                                   paint=sp.get("paint") or "")
+            octree = p.get("octree_resolution") or 380
+            if action == "quality" and octree not in (256, 320, 380):
+                raise HTTPException(422, "octree_resolution deve ser 256, 320 ou 380")
+            extra = {"seed": random.randint(1, 2**31 - 1)} if action == "variation" else {"octree_resolution": octree}
+            return submit_derived(src, pipe, "variação" if action == "variation" else "mais detalhe", extra,
+                                  image=img, seed_from=None)
+        if action == "reprocess":
+            if not has_shape(src):
+                raise HTTPException(422, "só modelos gerados aqui podem ser refeitos")
+            tris = int(p.get("target_tris") or (src.get("params") or {}).get("target_tris") or 20000)
+            if not 200 <= tris <= 500_000:
+                raise HTTPException(422, "target_tris fora da faixa 200–500000")
+            pipe = ("reprocess_existing" if not is_textured(src) else
+                    "reprocess_faces_existing" if painted_by_faces(src) else "reprocess_tex_existing") + rig
+            extra = {"target_tris": tris, "flat": bool(p.get("flat", (src.get("params") or {}).get("flat", False)))}
+            return submit_derived(src, pipe, f"{tris // 1000 if tris >= 1000 else tris}{'k' if tris >= 1000 else ''} tris",
+                                  extra, image=img, seed_from="shape")
+        if action == "stylize":
+            if not is_textured(src):
+                raise HTTPException(422, "este modelo não tem textura: pinte ele primeiro")
+            spec = chatmod.clean_style(p)
+            if spec is None:
+                if not (src.get("params") or {}).get("texture_style"):
+                    raise HTTPException(422, "este modelo não tem estilo para tirar")
+                return submit_derived(src, "style_existing", "sem estilo", {"style_preset": "none"}, image=img,
+                                      seed_from="unstyled", drop=("texture_style",))
+            return submit_derived(src, "style_existing", chatmod.STYLE_LABEL[spec["preset"]], {"texture_style": spec},
+                                  image=img, seed_from="unstyled")
+        if action == "clean":
+            box = chatmod.clean_box(p.get("box")) if p.get("box") else None
+            return submit_derived(src, "clean_existing", "sem pedaços soltos", {"clean_box": box}, image=img,
+                                  seed_from="final")
+        if action == "edit_image":
+            if img is None:
+                raise HTTPException(422, "este modelo não veio de uma imagem")
+            if not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
+                raise HTTPException(422, "configure um gerador de imagem em Ajustes para editar o modelo")
+            instr = str(p.get("instruction") or "").strip()
+            if not instr:
+                raise HTTPException(422, "diga o que mudar")
+            pipe = "edit_to_3d_faces" if painted_by_faces(src) else "edit_to_3d_tex"
+            return submit_derived(src, pipe + rig, "edição", {"prompt": instr, "edit_from": "@input"},
+                                  image=img, seed_from=None, drop=("focus_box",))
+        raise HTTPException(422, f"ação desconhecida: {action}")
+
+    def rename_thread(thread: str, title: str) -> list[dict]:
+        """A model's name lives in the title of each version ("name · what changed"): keep the suffixes."""
+        out = []
+        for jid in h.store.thread_job_ids(thread):
+            job = h.store.get(jid)
+            old = job.get("title") or ""
+            suffix = old[old.index(" · "):] if " · " in old and (job.get("params") or {}).get("parent_job") else ""
+            job = h.store.update(jid, title=(title + suffix)[:120])
+            q._publish_job(job)  # noqa: SLF001 — same package; the list updates live
+            out.append(job)
+        return out
+
+    @app.patch("/api/threads/{thread}")
+    def rename_model(thread: str, body: dict = Body(...)) -> dict:
+        """Renames a model: its first job and every version made from it."""
+        title = str(body.get("title") or "").strip()[:100]
+        if not title:
+            raise HTTPException(422, "o nome não pode ficar vazio")
+        jobs = rename_thread(thread, title)
+        if not jobs:
+            raise HTTPException(404, "modelo não encontrado")
+        return {"thread": thread, "title": title, "jobs": len(jobs)}
+
+    @app.delete("/api/threads/{thread}")
+    def delete_model(thread: str) -> dict:
+        """Deletes a model with all its versions and its conversation."""
+        ids = h.store.thread_job_ids(thread)
+        if not ids:
+            raise HTTPException(404, "modelo não encontrado")
+        if q.running_job in ids:
+            raise HTTPException(409, "uma versão deste modelo está sendo criada: cancele antes de apagar")
+        for jid in ids:
+            q.delete(jid)
+        chatmod.forget(thread, h.storage_dir)
+        return {"deleted": ids}
+
+    # ------------------------------------------------------------------ create
+    @app.post("/api/jobs", status_code=201)
+    async def create_job(
+        file: UploadFile | None = File(None),
+        prompt: str | None = Form(None),
+        description: str | None = Form(None),
+        preset: str = Form(""),
+        focus_box: str | None = Form(None),
+        reference_strength: float | None = Form(None),
+        reference_colors: str | None = Form(None),
+        delight: bool = Form(True),
+        octree_resolution: int = Form(256),
+        target_tris: int = Form(20000),
+        remove_bg: str = Form("auto"),
+        seed: int = Form(1234),
+        height_m: float | None = Form(None),
+        flat: bool = Form(False),
+        texture: bool = Form(False),
+        texture_size: int = Form(2048),
+        rig: bool = Form(False),
+        rig_type: str = Form("auto"),
+        ai_rig: bool = Form(True),
+        ai_back: bool = Form(False),
+        style: str | None = Form(None),
+        batch: bool = Form(False),
+        title: str | None = Form(None),
+        project_id: str | None = Form(None),
+        note: str | None = Form(None),
+        texture_style: str | None = Form(None),
+        guide: bool = Form(False),
+        paint: str = Form(""),
+        refs: list[UploadFile] | None = File(None),
+    ) -> dict:
+        """guide=true: `file` (and up to 3 more `refs`) are reference pictures; the image AI draws
+        a clean front view from them and `prompt`, and that picture becomes the 3D model."""
+        prompt = (prompt or "").strip()
+        refs = [r for r in (refs or []) if r is not None and r.filename]
+        if project_id and h.store.get_project(project_id) is None:
+            raise HTTPException(404, "projeto não encontrado")
+        has_file = file is not None and bool(file.filename)
+        if not has_file and not prompt:
+            raise HTTPException(422, "envie uma imagem/malha ou descreva o que quer criar")
+        name = Path(file.filename or "").name if has_file else ""
+        ext = Path(name).suffix.lower()
+        if has_file and ext not in IMAGE_EXTS | MESH_EXTS:
+            raise HTTPException(415, f"tipo de arquivo não suportado: {ext or '(sem extensão)'}")
+        if remove_bg not in ("auto", "always", "never"):
+            raise HTTPException(422, "remove_bg deve ser auto, always ou never")
+        if octree_resolution not in (256, 320, 380):
+            raise HTTPException(422, "octree_resolution deve ser 256, 320 ou 380")
+        if not (0 <= target_tris <= 500_000):
+            raise HTTPException(422, "target_tris fora da faixa 0–500000")
+        if height_m is not None and not (0.01 <= height_m <= 1000):
+            raise HTTPException(422, "height_m fora da faixa 0.01–1000")
+        if texture_size not in (1024, 2048):
+            raise HTTPException(422, "texture_size deve ser 1024 ou 2048")
+        if guide and paint != "faces":
+            if not has_file or ext not in IMAGE_EXTS:
+                raise HTTPException(422, "o modo referência + texto precisa de uma imagem de referência")
+            if not prompt:
+                raise HTTPException(422, "o modo referência + texto precisa de uma descrição (prompt)")
+            if not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
+                raise HTTPException(422, "o modo referência + texto usa o gerador de imagem: configure um em Ajustes")
+        if paint not in ("", "faces"):
+            raise HTTPException(422, "paint deve ser vazio ou faces")
+        if paint == "faces":
+            if has_file and ext in MESH_EXTS:
+                raise HTTPException(422, "o visual geométrico pinta a partir de uma imagem: envie uma imagem, não uma malha")
+            if not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
+                raise HTTPException(422, "o visual geométrico usa o gerador de imagem (cada lado é pintado por ele): configure um em Ajustes")
+            guide = has_file  # the upload is a reference the image AI redraws as a hard-surface picture
+        if len(refs) > 3:
+            raise HTTPException(422, "no máximo 3 referências extras")
+        if refs and not guide:
+            raise HTTPException(422, "referências extras só valem no modo referência + texto (guide)")
+        for r in refs:
+            if Path(r.filename or "").suffix.lower() not in IMAGE_EXTS:
+                raise HTTPException(415, f"referência não é imagem: {r.filename}")
+        if texture and ext in MESH_EXTS:
+            raise HTTPException(422, "textura precisa de uma imagem de referência (envie uma imagem, não uma malha)")
+        if preset not in PRESETS:
+            raise HTTPException(422, f"preset deve ser um de {', '.join(p for p in PRESETS if p)}")
+        if rig_type not in RIG_TYPES:
+            raise HTTPException(422, f"rig_type deve ser um de {', '.join(RIG_TYPES)}")
+        if reference_strength is not None and not (0 <= reference_strength <= 1):
+            raise HTTPException(422, "reference_strength deve estar entre 0 e 1")
+        if reference_colors not in (None, "", "original", "delit"):
+            raise HTTPException(422, "reference_colors deve ser original ou delit")
+        box = parse_box(focus_box)
+        if not has_file and not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
+            raise HTTPException(422, "para criar a partir de texto, configure um gerador de imagem (OpenAI ou Gemini) em Ajustes")
+
+        job_id = new_job_id()
+        jdir = q.job_dir(job_id)
+        jdir.mkdir(parents=True)
+        async def save(up: UploadFile, dest: Path) -> None:
+            size = 0
+            with open(dest, "wb") as out:
+                while chunk := await up.read(1 << 20):
+                    size += len(chunk)
+                    if size > MAX_UPLOAD_MB * 1024 * 1024:
+                        out.close()
+                        shutil.rmtree(jdir, ignore_errors=True)
+                        raise HTTPException(413, f"arquivo maior que {MAX_UPLOAD_MB} MB")
+                    out.write(chunk)
+
+        input_name = None
+        ref_paths: list[str] = []
+        if has_file:
+            input_name = f"input{ext}"
+            await save(file, jdir / input_name)
+            if guide:
+                ref_paths.append(str(jdir / input_name))
+        for k, r in enumerate(refs, 1):
+            dest = jdir / f"ref{k}{Path(r.filename or '').suffix.lower()}"
+            await save(r, dest)
+            ref_paths.append(str(dest))
+        try:
+            has_alpha = has_file and ext in IMAGE_EXTS and image_has_transparency(jdir / input_name)
+            tex_style = chatmod.clean_style(texture_style) if texture else None
+            pipeline = styled(choose_pipeline(name or None, has_alpha, remove_bg, texture=texture, rig=rig, style=bool(tex_style),
+                                              guided=guide, paint=paint, geo_image=True))
+        except Exception as e:
+            shutil.rmtree(jdir, ignore_errors=True)
+            raise HTTPException(422, f"não consegui ler o arquivo: {e}") from e
+
+        params = {
+            "octree_resolution": octree_resolution,
+            "target_tris": target_tris,
+            "seed": seed,
+            "height_m": height_m,
+            "flat": flat,
+            "texture": texture,
+            "texture_size": texture_size,
+            "source_name": name or None,
+            "remove_bg": remove_bg,
+            "preset": preset,
+            "description": (description or "").strip()[:2000] or None,
+            "delight": delight,
+            "ai_back": ai_back or None,
+        }
+        if tex_style:
+            params["texture_style"] = tex_style
+        if prompt:
+            params.update(prompt=prompt[:2000], style=(style or "").strip()[:300] or None)
+        if guide:
+            params["refs"] = ref_paths
+            params["description"] = params.get("description") or prompt[:2000]
+        if paint:
+            params["paint"] = paint
+        if box:
+            params["focus_box"] = box
+        if rig_type and rig_type != "auto":
+            params["rig_type"] = rig_type
+        if not ai_rig:
+            params["ai_rig"] = False
+        if reference_strength is not None:
+            params["reference_strength"] = reference_strength
+        if reference_colors:
+            params["reference_colors"] = reference_colors
+        params = {k: v for k, v in params.items() if v is not None or k == "height_m"}
+        default_title = prompt[:60] if (guide and prompt) or not name else Path(name).stem
+        job = q.submit(
+            job_id,
+            pipeline,
+            params,
+            input_name=input_name,
+            title=(title or default_title)[:120],
+            priority=PRIORITY_BATCH if batch else PRIORITY_INTERACTIVE,
+            project_id=project_id,
+        )
+        if note and note.strip():  # made from the chat composer: the conversation starts with the request
+            chatmod.append(job_id, [
+                {"role": "user", "text": note.strip()[:2000], "job_id": None},
+                {"role": "assistant", "text": chatmod.creating_reply(job), "action": "create", "job_id": job_id, "via": "app"},
+            ], h.storage_dir)
+        return job
+
+    # ------------------------------------------------------------------ derived jobs
+    @app.post("/api/jobs/{job_id}/thumb")
+    async def upload_thumb(job_id: str, file: UploadFile = File(...)) -> dict:
+        """The viewer sends a picture of the model the first time it shows it; the gallery uses it."""
+        src = get_done(job_id)
+        data = await file.read(THUMB_MAX_BYTES + 1)
+        if len(data) > THUMB_MAX_BYTES:
+            raise HTTPException(413, "miniatura grande demais")
+        from PIL import Image, UnidentifiedImageError
+
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                if im.format not in ("PNG", "JPEG", "WEBP") or max(im.size) > 4096:
+                    raise HTTPException(415, "miniatura deve ser PNG/JPEG/WebP")
+                im = im.convert("RGB")
+                im.thumbnail((256, 256))
+                im.save(q.job_dir(job_id) / "thumb.jpg", "JPEG", quality=85)
+        except (UnidentifiedImageError, OSError) as e:
+            raise HTTPException(415, "imagem inválida") from e
+        result = {**(src.get("result") or {}), "thumb_url": f"/files/{job_id}/thumb.jpg?v={int(time.time())}"}
+        job = h.store.update(job_id, result=result)
+        q._publish_job(job)  # noqa: SLF001 — same package; the gallery updates live
+        return {"thumb_url": result["thumb_url"]}
+
+    @app.post("/api/jobs/{job_id}/actions/{action}", status_code=201)
+    def job_action(job_id: str, action: str, body: dict = Body(default_factory=dict)) -> dict:
+        """rig | texture | variation | quality | reprocess | edit_image (body = action params)."""
+        src = get_done(job_id)
+        if "focus_box" in body and isinstance(body["focus_box"], str):
+            body["focus_box"] = parse_box(body["focus_box"])
+        return derive(src, action, body)
+
+    # ------------------------------------------------------------------ chat
+    def png_bytes_of(im) -> bytes:
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return buf.getvalue()
+
+    POSE_NAMES = {
+        4: ("acenando", "pulando", "correndo", "golpe"),
+        6: ("acenando", "braços para cima", "pulando", "agachado", "correndo", "golpe"),
+    }
+
+    def render_views(src: dict) -> Path:
+        """Blender render of a finished model, four views in one strip (cached until the model changes)."""
+        job_id = src["id"]
+        model = file_of((src.get("result") or {}).get("model_url"))
+        if model is None:
+            raise HTTPException(410, "o modelo não está mais no disco")
+        out = q.job_dir(job_id) / "render" / "views.png"
+        script = WORKERS_DIR / "render_blender" / "render.py"
+        with _render_lock:
+            fresh = out.is_file() and out.stat().st_mtime >= max(model.stat().st_mtime, script.stat().st_mtime)
+            if not fresh:
+                blender = settingsmod.find_blender(settingsmod.load(h.storage_dir).get("blender_path") or None)
+                if not blender:
+                    raise HTTPException(503, "renderizar precisa do Blender (instale ou informe o caminho em Ajustes)")
+                from _sdk.blender import run_blender
+
+                out.parent.mkdir(parents=True, exist_ok=True)
+                r = run_blender(blender, script, model, out, "512", timeout=180)
+                if "RENDER_OK" not in (r.stdout or "") or not out.is_file():
+                    err = next((ln for ln in reversed(((r.stdout or "") + (r.stderr or "")).splitlines()) if "Error" in ln), "")
+                    raise HTTPException(500, f"o Blender não conseguiu renderizar: {err[:300]}")
+        return out
+
+    def chat_images(src: dict | None) -> list[tuple[str, bytes]]:
+        """What the chat AI sees: the reference picture, and for rigged models the body map with a
+        0..1 grid (to answer with boxes) and the test poses (to see stretching)."""
+        if src is None:
+            return []
+        from PIL import Image, ImageDraw
+
+        out: list[tuple[str, bytes]] = []
+        img = source_image(src)
+        if img is not None:
+            with Image.open(img) as im:
+                im = im.convert("RGBA")
+                bg = Image.new("RGB", im.size, (255, 255, 255))
+                bg.paste(im, mask=im.getchannel("A"))
+                bg.thumbnail((768, 768))
+                out.append(("imagem de referência", png_bytes_of(bg)))
+        if src.get("status") == "done":
+            try:  # the 3D itself: floating bits, holes and thin parts show here, not in the picture
+                with Image.open(render_views(src)) as im:
+                    im = im.convert("RGB")
+                    im.thumbnail((1536, 384))
+                    out.append(("o modelo 3D renderizado (frente | 3/4 de cima | lado direito | costas)", png_bytes_of(im)))
+            except Exception:  # noqa: BLE001 - no Blender / render failed: the AI just sees less
+                pass
+        views = (src.get("result") or {}).get("rig_views") or {}
+        arts = {k: {"url": u} for k, u in views.items()}
+        arts.update({a.get("role"): a for s in (src.get("result") or {}).get("stages", []) if s.get("worker") == "rig_blender"
+                     for a in s.get("artifacts") or []})
+        body_map = file_of((arts.get("body_map") or {}).get("url"))
+        if body_map:
+            with Image.open(body_map) as im:
+                im = im.convert("RGB")
+                d = ImageDraw.Draw(im)
+                w, hgt = im.size
+                for k in range(1, 10):
+                    x, y = k * w / 10, k * hgt / 10
+                    d.line([(x, 0), (x, hgt)], fill=(255, 200, 60), width=1)
+                    d.line([(0, y), (w, y)], fill=(255, 200, 60), width=1)
+                    d.text((x + 3, 3), f"{k / 10:.1f}", fill=(255, 220, 120))
+                    d.text((3, y + 3), f"{k / 10:.1f}", fill=(255, 220, 120))
+                out.append(("mapa do corpo (com grade)", png_bytes_of(im)))
+            poses = file_of((arts.get("poses") or {}).get("url"))
+            if poses:
+                with Image.open(poses) as im:
+                    im = im.convert("RGB")
+                    d = ImageDraw.Draw(im)
+                    # one square tile per pose; use the rig stage's pose list when present
+                    rig_data = next((s.get("data") or {} for s in (src.get("result") or {}).get("stages", [])
+                                     if s.get("worker") == "rig_blender"), {})
+                    names = tuple(rig_data.get("poses") or ()) or POSE_NAMES.get(
+                        round(im.size[0] / max(im.size[1], 1)), POSE_NAMES[4]
+                    )
+                    for k, name in enumerate(names):
+                        d.text((k * im.size[1] + 8, 8), name, fill=(255, 255, 255))
+                    out.append((f"poses de teste: {', '.join(names)}", png_bytes_of(im)))
+        return out
+
+    def submit_text(project: dict, prompt: str, title: str | None) -> dict:
+        """A new model from text with the project's defaults (the chat's "create")."""
+        from .projects import create_params
+
+        cp = create_params(project.get("settings") or {})
+        tex_style = chatmod.clean_style(cp.get("texture_style")) if cp["texture"] else None
+        if cp.get("paint") == "faces":
+            need_image_ai()
+        pipeline = styled(choose_pipeline(None, False, "auto", texture=cp["texture"], rig=cp["rig"], style=bool(tex_style),
+                                          paint=cp.get("paint") or ""))
+        job_id = new_job_id()
+        q.job_dir(job_id).mkdir(parents=True)
+        params = {k: v for k, v in {
+            "octree_resolution": cp["octree_resolution"], "target_tris": cp["target_tris"], "seed": 1234,
+            "height_m": cp["height_m"], "flat": cp["flat"], "texture": cp["texture"], "texture_size": cp["texture_size"],
+            "remove_bg": "auto", "preset": cp["preset"], "delight": True, "ai_back": cp["ai_back"] or None,
+            "prompt": prompt[:2000], "style": cp["style"], "reference_colors": cp["reference_colors"],
+            "texture_style": tex_style, "paint": cp.get("paint") or None,
+        }.items() if v is not None or k == "height_m"}
+        return q.submit(job_id, pipeline, params, input_name=None, title=(title or prompt[:60])[:120],
+                        priority=PRIORITY_INTERACTIVE, project_id=project["id"])
+
+    def _exec_chat_step(project: dict | None, src: dict | None, step_act: str, step_par: dict,
+                        message: str) -> tuple[dict | None, dict | None, dict | None]:
+        """Execute one chat harness step -> (new_job, download, updated_project)."""
+        if step_act == "create":
+            if project is None:
+                raise HTTPException(422, "abra um projeto para criar")
+            return submit_text(project, str(step_par.get("prompt") or message).strip(), step_par.get("title")), None, project
+        if step_act == "rename" and src:
+            title = str(step_par.get("title") or "").strip()[:120]
+            if not title:
+                raise HTTPException(422, "faltou o nome")
+            rename_thread((src.get("params") or {}).get("thread") or src["id"], title)
+            return None, None, project
+        if step_act == "export" and src:
+            fmt = step_par.get("fmt") if step_par.get("fmt") in chatmod.EXPORT_FMTS else "glb"
+            return None, {"url": f"/api/jobs/{src['id']}/export/{fmt}", "fmt": fmt}, project
+        if step_act == "project" and project:
+            from .projects import clean_settings
+
+            allowed = {k: v for k, v in step_par.items()
+                       if k in ("target", "look", "style", "rig", "texture_size", "target_tris", "flat",
+                                "kind", "ai_back", "texture_style")}
+            p2 = h.store.update_project(project["id"], settings=clean_settings(allowed, project["settings"]))
+            h.bus.publish({"type": "project", "project": p2})
+            return None, None, p2
+        if step_act not in ("none", "rename", "export", "project"):
+            if src is None:
+                raise HTTPException(422, "selecione um modelo primeiro")
+            if src["status"] != "done":
+                raise HTTPException(409, "espere este modelo terminar para eu poder mudar alguma coisa")
+            return derive(src, step_act, step_par), None, project
+        return None, None, project
+
+    def _run_chat_chain(thread: str, wait_job_id: str, rest: list[dict], project: dict | None) -> None:
+        """Background runner for chained multi-step plans (e.g. clean -> rig -> export)."""
+        import sqlite3
+
+        cur_id = wait_job_id
+        for idx, st in enumerate(rest):
+            deadline = time.time() + 1800
+            cur = None
+            while time.time() < deadline:
+                try:
+                    cur = h.store.get(cur_id)
+                except sqlite3.ProgrammingError:
+                    return
+                if cur is None or cur["status"] in ("done", "failed", "cancelled"):
+                    break
+                time.sleep(0.15)
+            if not cur or cur["status"] != "done":
+                err = (cur or {}).get("error") or "etapa anterior não concluiu"
+                chatmod.append(thread, [{"role": "assistant", "text": f"Parei a sequência: {err}", "action": "none"}], h.storage_dir)
+                h.bus.publish({"type": "chat", "thread": thread})
+                return
+            act = st["action"]
+            par = st.get("params") or {}
+            try:
+                nxt_job, dl, project = _exec_chat_step(project, cur, act, par, "")
+            except HTTPException as e:
+                chatmod.append(thread, [{"role": "assistant", "text": f"Não deu para continuar: {e.detail}", "action": "none"}], h.storage_dir)
+                h.bus.publish({"type": "chat", "thread": thread})
+                return
+            entry: dict = {
+                "role": "assistant",
+                "text": f"Etapa seguinte: {act}" if nxt_job else ("Pronto para baixar!" if dl else "Feito."),
+                "action": act,
+                "job_id": nxt_job["id"] if nxt_job else None,
+                **({"download": dl} if dl else {}),
+            }
+            chatmod.append(thread, [entry], h.storage_dir)
+            h.bus.publish({"type": "chat", "thread": thread})
+            if nxt_job:
+                cur_id = nxt_job["id"]
+            elif idx + 1 >= len(rest):
+                return
+
+    def run_chat(project: dict | None, src: dict | None, message: str, region: list[float] | None) -> dict:
+        thread = ((src.get("params") or {}).get("thread") or src["id"]) if src else (project["id"] if project else None)
+        hist = chatmod.history(thread, h.storage_dir) if thread else []
+        if region and (src is None or not is_rigged(src)):
+            region = None  # a body-map box only means something for a rigged model
+        decision = chatmod.plan(message, src, hist, settingsmod.load(h.storage_dir), chat_images(src), project, region)
+        steps = decision.get("steps") or [{"action": decision["action"], "params": decision.get("params") or {}}]
+        action = steps[0]["action"]
+        job, reply, download = None, decision["reply"], None
+        rest_steps: list[dict] = []
+        try:
+            cur_proj, cur_src = project, src
+            for i, st in enumerate(steps):
+                s_act, s_par = st["action"], st.get("params") or {}
+                nxt_job, nxt_dl, cur_proj = _exec_chat_step(cur_proj, cur_src, s_act, s_par, message)
+                if nxt_dl:
+                    download = nxt_dl
+                if nxt_job:
+                    job = nxt_job
+                    action = s_act
+                    rest_steps = steps[i + 1 :]
+                    break
+                action = s_act
+        except HTTPException as e:
+            reply, action, job, download, rest_steps = f"Não deu: {e.detail}", "none", None, None, []
+        if job and src is None:
+            thread = job["id"]  # a new model starts its own conversation
+        entries = [{"role": "user", "text": message, "job_id": src["id"] if src else None, **({"region": region} if region else {})},
+                   {"role": "assistant", "text": reply, "action": action if (job or download or action in ("rename", "project")) else "none",
+                    "job_id": job["id"] if job else None, "via": decision.get("via"), **({"download": download} if download else {})}]
+        full = chatmod.append(thread, entries, h.storage_dir) if thread else entries
+        if job and rest_steps and thread:
+            threading.Thread(target=_run_chat_chain, args=(thread, job["id"], rest_steps, project), daemon=True).start()
+        return {"thread": thread, "reply": reply, "action": entries[1]["action"], "job": job, "via": decision.get("via"),
+                "history": full, "download": download, "planned_steps": len(steps)}
+
+    def chat_body(body: dict) -> tuple[str, list[float] | None]:
+        message = str(body.get("message") or "").strip()[:4000]
+        if not message:
+            raise HTTPException(422, "mensagem vazia")
+        region = chatmod.clean_box(body["region"]) if body.get("region") else None
+        return message, region
+
+    @app.post("/api/projects/{pid}/chat")
+    def project_chat(pid: str, body: dict = Body(...)) -> dict:
+        project = h.store.get_project(pid)
+        if project is None:
+            raise HTTPException(404, "projeto não encontrado")
+        message, region = chat_body(body)
+        src = None
+        if body.get("job_id"):
+            src = h.store.get(str(body["job_id"]))
+            if src is None:
+                raise HTTPException(404, "job não encontrado")
+        return run_chat(project, src, message, region)
+
+    @app.post("/api/jobs/{job_id}/chat")
+    def chat(job_id: str, body: dict = Body(...)) -> dict:
+        src = h.store.get(job_id)
+        if src is None:
+            raise HTTPException(404, "job não encontrado")
+        message, region = chat_body(body)
+        project = h.store.get_project(src["project_id"]) if src.get("project_id") else None
+        return run_chat(project, src, message, region)
+
+    @app.get("/api/chats/{thread}")
+    def chat_history(thread: str) -> list[dict]:
+        try:
+            return chatmod.history(thread, h.storage_dir)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+
+    # ------------------------------------------------------------------ settings
+    @app.get("/api/settings")
+    def get_settings() -> dict:
+        return settingsmod.public(h.storage_dir)
+
+    @app.put("/api/settings")
+    def put_settings(body: dict = Body(...)) -> dict:
+        try:
+            return settingsmod.update(body, h.storage_dir)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+
+    @app.post("/api/settings/test")
+    def test_settings(body: dict = Body(...)) -> dict:
+        try:
+            return settingsmod.test(str(body.get("what")), h.storage_dir, provider=body.get("provider"))
+        except settingsmod.ai.AIError as e:
+            return {"ok": False, "msg": str(e)}
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+
+    @app.get("/api/settings/models")
+    def list_provider_models(provider: str) -> dict:
+        try:
+            return settingsmod.list_models(provider, h.storage_dir)
+        except settingsmod.ai.AIError as e:
+            raise HTTPException(502, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+
+    # ------------------------------------------------------------------ export
+    @app.get("/api/jobs/{job_id}/render")
+    def render(job_id: str) -> FileResponse:
+        """Four views of the finished model (front, 3/4 from above, right side, back) rendered by
+        Blender: lets the CLI's AI judge the 3D shape. A model nobody opened in the viewer yet also
+        gets its gallery thumbnail from the 3/4 view."""
+        src = get_done(job_id)
+        out = render_views(src)
+        if not (src.get("result") or {}).get("thumb_url"):
+            from PIL import Image
+
+            with Image.open(out) as im:
+                t = im.convert("RGB").crop((im.height, 0, 2 * im.height, im.height))  # the 3/4 view
+                t.thumbnail((256, 256))
+                t.save(q.job_dir(job_id) / "thumb.jpg", "JPEG", quality=85)
+            result = {**(src.get("result") or {}), "thumb_url": f"/files/{job_id}/thumb.jpg?v={int(time.time())}"}
+            q._publish_job(h.store.update(job_id, result=result))  # noqa: SLF001 — the gallery updates live
+        return FileResponse(out, media_type="image/png", filename=f"{slug(src.get('title') or job_id)}_vistas.png")
+
+    @app.get("/api/jobs/{job_id}/export/{fmt}")
+    def export(job_id: str, fmt: str) -> FileResponse:
+        src = get_done(job_id)
+        if fmt not in EXPORT_FORMATS:
+            raise HTTPException(422, f"formato deve ser um de {', '.join(EXPORT_FORMATS)}")
+        model = file_of((src.get("result") or {}).get("model_url"))
+        if model is None:
+            raise HTTPException(410, "o modelo não está mais no disco")
+        ext, zipped = EXPORT_FORMATS[fmt]
+        name = slug(src.get("title") or job_id) + ({"roblox": "_roblox", "godot": "_godot", "fbx_lod": "_lods", "unreal": "_unreal"}.get(fmt, "")) + ext
+        if fmt == "glb":
+            return FileResponse(model, filename=name, media_type="model/gltf-binary")
+        out_dir = q.job_dir(job_id) / "export" / fmt
+        final = q.job_dir(job_id) / "export" / f"model_{fmt}{ext}"
+        script = WORKERS_DIR / "export_blender" / "export.py"
+        with _export_lock:
+            # a cached file made by an older export script is rebuilt (fixes reach old models too)
+            if not final.is_file() or final.stat().st_mtime < script.stat().st_mtime:
+                blender = settingsmod.find_blender(settingsmod.load(h.storage_dir).get("blender_path") or None)
+                if not blender:
+                    raise HTTPException(503, "exportar nesse formato precisa do Blender (instale ou informe o caminho em Ajustes)")
+                from _sdk.blender import run_blender
+
+                shutil.rmtree(out_dir, ignore_errors=True)
+                extra = (roblox_height(src.get("params") or {}),) if fmt == "roblox" else ()
+                r = run_blender(blender, script, model, out_dir, fmt, *extra, timeout=300)
+                if "EXPORT_OK" not in (r.stdout or ""):
+                    err = next((ln for ln in reversed((r.stdout or "").splitlines()) if "Error" in ln), "")
+                    raise HTTPException(500, f"o Blender não conseguiu exportar: {err[:300]}")
+                if zipped:
+                    with zipfile.ZipFile(final, "w", zipfile.ZIP_DEFLATED) as z:
+                        for f in sorted(out_dir.iterdir()):
+                            z.write(f, f.name)
+                else:
+                    shutil.copy2(out_dir / f"model{ext}", final)
+        return FileResponse(final, filename=name)

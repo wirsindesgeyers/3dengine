@@ -1,0 +1,10 @@
+name = "texture_hy3d"
+entry = "main.py"
+env = "gpu"
+pythonpath = [".", "shims", "../third_party/Hunyuan3D-2"]
+inputs = ["mesh/glb", "image/rgba"]
+outputs = ["mesh/glb", "image/png"]
+ram_soft_limit_mb = 8000
+ram_hard_limit_mb = 10000
+timeout_s = 1800
+stall_timeout_s = 600

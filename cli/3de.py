@@ -1,0 +1,965 @@
+"""3de: drive the local 3dengine server from a terminal (and from Claude Code).
+
+Only the Python standard library, so it runs from any folder with any Python 3.10+.
+The server must be running (`3de up` starts it); set ENGINE3D_URL to use another address.
+
+    3de status                         server, queue, what is running, AI settings
+    3de setup [--pack lite|standard|high] [--download]
+                                       machine checks and the model pack (downloads what is missing)
+    3de projects                       list projects
+    3de project-new "Nome" --target roblox --visual geometrico
+    3de project-update <proj> --visual geometrico --rig
+    3de create --ref a.png --ref <url> --prompt "golem de pedra musgoso" -p <projeto>
+                                       reference pictures + text: the image AI redraws them as a clean
+                                       front view, then 3D (the default way to create)
+    3de create --visual geometrico --prompt "retro arcade cabinet" -p <projeto>
+                                       hard-surface objects: planar shape + per-face AI painting (no diffusion blur)
+    3de create foto.png -p <projeto>   the picture itself becomes the model (already a clean cut-out)
+    3de create --prompt "..." --text-only   only text (weak with small local 3D models)
+    3de wait <job>                     follow a job until it ends
+    3de job <job>                      details of one model
+    3de jobs [-p <projeto>]            recent models
+    3de look <job> [--out pasta]       save the pictures of a model: a render of the 3D in 4 views,
+                                       the picture it was built from, references, rig poses
+    3de clean / retexture / edit / rig / stylize / reprocess / quality / variation <job>
+                                       direct structured edits (no LLM chat indirection)
+    3de chat <job> "deixa o braço mais grosso"   ask the app's AI to change a model
+    3de get <job> --fmt roblox --out pasta       download the model
+    3de fetch <url> [--out pasta]      download a picture from the web (inspiration/reference)
+    3de mcp-config                     print MCP server config for Claude/Cursor/Codex/etc.
+    3de cancel <job> / 3de delete <job> --yes
+
+Add --json to any command to get the raw server answer.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BASE = os.environ.get("ENGINE3D_URL", "http://127.0.0.1:8000").rstrip("/")
+UA = "3de-cli/1.0"
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+MESH_EXTS = {".glb", ".gltf", ".obj", ".ply", ".stl", ".fbx"}
+FORMATS = ("glb", "gltf", "obj", "fbx", "stl", "ply", "usdz", "roblox", "godot", "fbx_lod", "unreal")
+TARGETS = ("roblox", "godot", "unity", "unreal", "print3d", "free")
+TEX_STYLES = ("none", "psx", "pixel", "lowres")
+KINDS = ("character", "creature", "object", "lowpoly", "roblox", "print3d")
+RIG_TYPES = ("auto", "humanoid", "bird", "quadruped")
+MAX_FETCH_MB = 25
+DETAIL = {"normal": 256, "medio": 320, "alto": 380}  # octree resolution of the shape model
+# one visual choice sets texture, retro style, weight, faceting and shape detail together
+# (mirrors backend/app/projects.py LOOKS)
+LOOKS = {
+    "realista": {"texture_size": 2048, "texture_style": "", "target_tris": 20000, "flat": False, "octree_resolution": 380},
+    "jogo": {"texture_size": 1024, "texture_style": "", "target_tris": 10000, "flat": False, "octree_resolution": 256},
+    "psx": {"texture_size": 1024, "texture_style": "psx", "target_tris": 3000, "flat": False, "octree_resolution": 256},
+    "lowpoly": {"texture_size": 1024, "texture_style": "", "target_tris": 3000, "flat": True, "octree_resolution": 256},
+    "geometrico": {"texture_size": 1024, "texture_style": "", "target_tris": 2000, "flat": True, "octree_resolution": 256,
+                   "paint": "faces"},
+    "pixel": {"texture_size": 1024, "texture_style": "pixel", "target_tris": 3000, "flat": False, "octree_resolution": 256},
+    "forma": {"texture_size": 0, "texture_style": "", "target_tris": 0, "flat": False, "octree_resolution": 380},
+}
+
+if hasattr(sys.stdout, "reconfigure"):  # Windows consoles default to cp1252: keep the accents
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+
+class CliError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------- HTTP
+def request(method: str, path: str, body: bytes | None = None, ctype: str | None = None, timeout: float = 120):
+    headers = {"User-Agent": UA, "Accept": "application/json"}
+    if ctype:
+        headers["Content-Type"] = ctype
+    req = urllib.request.Request(BASE + path, data=body, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read(), r.headers
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+        try:
+            detail = json.loads(raw).get("detail")
+        except Exception:
+            detail = raw[:300].decode("utf-8", "replace")
+        raise CliError(f"servidor respondeu {e.code}: {detail}") from None
+    except urllib.error.URLError as e:
+        raise CliError(f"não achei o servidor em {BASE} ({e.reason}). Rode `3de up` para iniciar.") from None
+
+
+def api(method: str, path: str, payload: dict | None = None, timeout: float = 120):
+    body = json.dumps(payload).encode() if payload is not None else None
+    raw, _ = request(method, path, body, "application/json" if body is not None else None, timeout)
+    return json.loads(raw) if raw else None
+
+
+def multipart(fields: dict, files: list[tuple[str, Path]]) -> tuple[bytes, str]:
+    boundary = uuid.uuid4().hex
+    parts: list[bytes] = []
+    for k, v in fields.items():
+        if v is None or v == "":
+            continue
+        v = ("true" if v else "false") if isinstance(v, bool) else str(v)
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+    for field, file in files:
+        mime = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{file.name}"\r\n'
+                     f"Content-Type: {mime}\r\n\r\n".encode() + file.read_bytes() + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+def download(url: str, dest: Path, timeout: float = 600) -> Path:
+    """GET a server path (or an absolute URL) into dest; a directory dest keeps the server's file name."""
+    full = url if url.startswith("http") else BASE + url
+    req = urllib.request.Request(full, headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            if dest.is_dir():
+                m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', r.headers.get("Content-Disposition") or "")
+                name = urllib.parse.unquote(m.group(1)) if m else Path(urllib.parse.urlparse(full).path).name
+                dest = dest / safe_name(name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with open(dest, "wb") as f:
+                while chunk := r.read(1 << 20):
+                    f.write(chunk)
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read()).get("detail")
+        except Exception:
+            detail = e.reason
+        raise CliError(f"falhou ao baixar ({e.code}): {detail}") from None
+    except urllib.error.URLError as e:
+        raise CliError(f"falhou ao baixar {full}: {e.reason}") from None
+    return dest
+
+
+def safe_name(name: str) -> str:
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "arquivo"
+
+
+# ---------------------------------------------------------------------------- helpers
+def out(args, data, text: str) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else text)
+
+
+def project_of(ref: str | None) -> dict:
+    """A project by id or (part of its) name; the most recently used one when ref is None."""
+    projects = api("GET", "/api/projects") or []
+    if not projects:
+        raise CliError("não há projetos. Crie um com `3de project-new \"Nome\" --target roblox`.")
+    if not ref:
+        return max(projects, key=lambda p: p.get("updated_at") or 0)
+    for p in projects:
+        if p["id"] == ref:
+            return p
+    hits = [p for p in projects if ref.lower() in p["name"].lower()]
+    if len(hits) == 1:
+        return hits[0]
+    names = ", ".join(f'{p["name"]} ({p["id"]})' for p in (hits or projects))
+    raise CliError(f'{"mais de um" if hits else "nenhum"} projeto bate com "{ref}": {names}')
+
+
+def create_params(settings: dict) -> dict:
+    """Project settings -> creation options (mirrors backend/app/projects.py create_params)."""
+    tex = int(settings.get("texture_size") or 0)
+    return {
+        "preset": settings.get("kind") or "",
+        "octree_resolution": settings.get("octree_resolution", 256),
+        "target_tris": settings.get("target_tris", 20000),
+        "flat": bool(settings.get("flat")),
+        "texture": tex > 0,
+        "texture_size": tex or 2048,
+        "rig": bool(settings.get("rig")),
+        "height_m": settings.get("height_m"),
+        "ai_back": bool(settings.get("ai_back")) and tex > 0,
+        "style": settings.get("style") or None,
+        "reference_colors": None if settings.get("faithful", True) else "delit",
+        "texture_style": settings.get("texture_style") or None,
+        "paint": settings.get("paint") or None,
+    }
+
+
+def ago(ts: float | None) -> str:
+    if not ts:
+        return ""
+    s = time.time() - ts
+    return f"{int(s)}s" if s < 90 else f"{int(s / 60)}min" if s < 5400 else f"{s / 3600:.0f}h" if s < 172800 else f"{s / 86400:.0f}d"
+
+
+def progress_text(job: dict) -> str:
+    p = job.get("progress") or {}
+    if job["status"] != "running" or not p:
+        return job["status"]
+    msg = f' — {p["msg"]}' if p.get("msg") else ""
+    return f'{round(p.get("overall") or 0)}% · etapa {p.get("stage_index", 0) + 1}/{p.get("stage_count", "?")} {p.get("stage_label") or p.get("label") or ""}{msg}'
+
+
+def job_line(j: dict) -> str:
+    return f'{j["id"]}  {progress_text(j):<10}  {(j.get("title") or j.get("input_name") or "")[:60]}  ({ago(j.get("created_at"))})'
+
+
+def job_summary(j: dict) -> str:
+    lines = [f'{j["id"]}  {j.get("title") or ""}', f"  estado: {progress_text(j)}", f'  pipeline: {j.get("pipeline")}']
+    if j.get("project_id"):
+        lines.append(f'  projeto: {j["project_id"]}')
+    p = j.get("params") or {}
+    if p.get("parent_job") or p.get("source_job"):
+        lines.append(f'  veio de: {p.get("parent_job") or p.get("source_job")}')
+    if j.get("error"):
+        lines.append(f'  erro: {j["error"]}')
+    r = j.get("result") or {}
+    m = r.get("metrics") or {}
+    if m:
+        dims = m.get("dimensions_m")
+        lines.append(f'  malha: {m.get("tris", "?")} triângulos'
+                     + (f', {dims[0]:.2f} × {dims[1]:.2f} × {dims[2]:.2f} m' if dims else "")
+                     + (f', textura {m["texture_size"]} px' if m.get("texture_size") else ", sem textura")
+                     + (f', estilo {m["texture_style"]}' if m.get("texture_style") else ""))
+        clips = [c["name"] for c in m.get("clips") or []] or m.get("animations") or []
+        if m.get("bones"):
+            lines.append(f'  esqueleto: {m["bones"]} ossos; animações: {", ".join(clips)}')
+        for n in m.get("notes") or []:
+            lines.append(f"  nota: {n}")
+    if r.get("model_url"):
+        lines.append(f'  modelo: {BASE}{r["model_url"]}')
+    if j.get("status") == "done":
+        lines.append(f'  baixar: 3de get {j["id"]} --fmt glb|roblox|godot|fbx_lod|stl --out <pasta>')
+    return "\n".join(lines)
+
+
+def wait_job(job_id: str, timeout: float, quiet: bool = False) -> dict:
+    """Polls until the job ends; progress changes go to stderr."""
+    t0, last = time.time(), ""
+    while True:
+        j = api("GET", f"/api/jobs/{job_id}")
+        if j["status"] in ("done", "failed", "cancelled"):
+            return j
+        text = progress_text(j)
+        if text != last and not quiet:
+            print(f"  [{int(time.time() - t0):>4}s] {text}", file=sys.stderr, flush=True)
+            last = text
+        if time.time() - t0 > timeout:
+            raise CliError(f"tempo esgotado ({int(timeout)}s); o job {job_id} continua: `3de wait {job_id}`")
+        time.sleep(2)
+
+
+def finish(args, job: dict) -> int:
+    if getattr(args, "wait", False):
+        job = wait_job(job["id"], args.timeout)
+        out(args, job, job_summary(job))
+        return 0 if job["status"] == "done" else 1
+    out(args, job, f'{job_summary(job)}\n  acompanhe: 3de wait {job["id"]}')
+    return 0
+
+
+def fetch_image(url: str, dest_dir: Path) -> Path:
+    """Downloads one picture from the web, checking that it really is an image and not too big."""
+    if urllib.parse.urlparse(url).scheme not in ("http", "https"):
+        raise CliError("só baixo endereços http(s)")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (3de-cli)", "Accept": "image/*"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            data = r.read(MAX_FETCH_MB * 1024 * 1024 + 1)
+    except urllib.error.HTTPError as e:
+        raise CliError(f"o site respondeu {e.code} ao baixar a imagem") from None
+    except urllib.error.URLError as e:
+        raise CliError(f"não consegui baixar a imagem: {e.reason}") from None
+    if len(data) > MAX_FETCH_MB * 1024 * 1024:
+        raise CliError(f"imagem maior que {MAX_FETCH_MB} MB")
+    kind = sniff(data)
+    if not kind:
+        raise CliError(f"o endereço não devolveu uma imagem (veio {ctype or 'sem tipo'}); use o link direto do arquivo")
+    stem = safe_name(Path(urllib.parse.urlparse(url).path).stem)[:60] or "imagem"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{stem}{kind}"
+    n = 2
+    while dest.exists():
+        dest, n = dest_dir / f"{stem}_{n}{kind}", n + 1
+    dest.write_bytes(data)
+    return dest
+
+
+def sniff(data: bytes) -> str | None:
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    if data[:2] == b"BM":
+        return ".bmp"
+    return None
+
+
+# ---------------------------------------------------------------------------- commands
+def cmd_status(args) -> int:
+    s = api("GET", "/api/system")
+    st = (api("GET", "/api/settings") or {}).get("status") or {}
+    jobs = api("GET", "/api/jobs") or []
+    running = [j for j in jobs if j["status"] == "running"]
+    queued = [j for j in jobs if j["status"] == "queued"]
+    lines = [f"servidor: {BASE} (no ar)",
+             f'GPU: {s.get("gpu") or "?"}' + (f' · VRAM {s["vram_used_mb"]}/{s["vram_total_mb"]} MB' if s.get("vram_total_mb") else ""),
+             f'IA de conversa: {"ok" if st.get("llm") else "não configurada"} · IA de imagem: {"ok" if st.get("image") else "não configurada (criar por texto não funciona)"} · Blender: {"ok" if st.get("blender") else "não achado"}']
+    lines += [f"rodando: {job_line(j)}" for j in running] or ["rodando: nada"]
+    if queued:
+        lines.append(f"na fila: {len(queued)}")
+    out(args, {"system": s, "settings": st, "running": running, "queued": len(queued)}, "\n".join(lines))
+    return 0
+
+
+def cmd_setup(args) -> int:
+    """Machine checks and the model pack; --pack switches it, --download fetches what is missing."""
+    if args.pack:
+        api("PUT", "/api/setup", {"pack": args.pack})
+    s = api("GET", "/api/setup")
+    if args.download:
+        api("POST", "/api/setup/download", {"pack": s["pack"]})
+        last = ""
+        while True:
+            time.sleep(1)
+            s = api("GET", "/api/setup")
+            d = s["download"]
+            if d["status"] != "running":
+                break
+            line = f'baixando {d.get("index", 0)}/{d.get("count", "?")} · {(d.get("done_bytes") or 0) / 1e9:.2f}/{(d.get("total_bytes") or 0) / 1e9:.2f} GB'
+            if line != last and not args.json:
+                print("\r" + line, end="", flush=True)
+                last = line
+        if not args.json:
+            print(f'\r{d.get("msg") or d["status"]}' + " " * 20)
+        if d["status"] != "done":
+            raise CliError(d.get("msg") or "o download não terminou")
+    pack = next(p for p in s["packs"] if p["id"] == s["pack"])
+    lines = [f'pacote: {pack["label"]} ({pack["id"]}){" · testado" if pack["tested"] else ""} · '
+             + ("baixado" if pack["installed"] else f'faltam {pack["missing_gb"]} GB (3de setup --download)')
+             + (f' · recomendado para esta máquina: {s["recommended"]}' if s["recommended"] != s["pack"] else "")]
+    for c in s["checks"]:
+        mark = "ok " if c["ok"] else ("FALTA" if c["required"] else " -  ")
+        lines.append(f'  [{mark}] {c["label"]}: {c["detail"]}')
+        if c["fix"]:
+            lines.append(f'          {c["fix"]}')
+    lines.append("pronto para criar" if s["ready"] else "ainda não dá para criar: resolva os itens FALTA")
+    out(args, s, "\n".join(lines))
+    return 0 if s["ready"] else 1
+
+
+def cmd_up(args) -> int:
+    try:
+        api("GET", "/api/system", timeout=3)
+        print(f"o servidor já está no ar em {BASE}")
+        return 0
+    except CliError:
+        pass
+    log = ROOT / "storage" / "server.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    port = str(urllib.parse.urlparse(BASE).port or 8000)
+    backend_py = ROOT / "backend" / ".venv" / "Scripts" / "python.exe"
+    if backend_py.is_file():
+        cmd = [str(backend_py), "-m", "uvicorn", "app.main:create_app", "--factory",
+               "--app-dir", "backend", "--host", "127.0.0.1", "--port", port]
+    else:
+        cmd = ["uv", "run", "--project", "backend", "uvicorn", "app.main:create_app", "--factory",
+               "--app-dir", "backend", "--host", "127.0.0.1", "--port", port]
+    flags = (subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS) if os.name == "nt" else 0
+    with open(log, "ab") as f:
+        subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         creationflags=flags, start_new_session=os.name != "nt")
+    for _ in range(60):
+        time.sleep(1)
+        try:
+            api("GET", "/api/system", timeout=3)
+            print(f"servidor no ar em {BASE} (log: {log})")
+            return 0
+        except CliError:
+            pass
+    raise CliError(f"o servidor não respondeu em 60 s; veja {log}")
+
+
+def cmd_projects(args) -> int:
+    ps = api("GET", "/api/projects") or []
+    lines = [f'{p["id"]}  {p["name"]}  · {p["settings"]["target"]} · {p["count"]} modelo(s)'
+             + (f' · estilo: {p["settings"]["style"]}' if p["settings"].get("style") else "")
+             + (f' · visual {p["settings"]["texture_style"]}' if p["settings"].get("texture_style") else "")
+             + (" · esqueleto" if p["settings"].get("rig") else "") for p in ps]
+    out(args, ps, "\n".join(lines) or "nenhum projeto")
+    return 0
+
+
+def cmd_project_new(args) -> int:
+    settings: dict = {"target": args.target}
+    if args.style:
+        settings["style"] = args.style
+    if args.rig is not None:
+        settings["rig"] = args.rig
+    if args.visual:
+        settings["look"] = args.visual
+    if args.texture_style:
+        settings["texture_style"] = "" if args.texture_style == "none" else args.texture_style
+    p = api("POST", "/api/projects", {"name": args.name, "settings": settings})
+    out(args, p, f'projeto criado: {p["id"]}  {p["name"]} ({p["settings"]["target"]})')
+    return 0
+
+
+def cmd_project_update(args) -> int:
+    proj = project_of(args.project)
+    body: dict = {}
+    settings: dict = {}
+    if args.name:
+        body["name"] = args.name
+    if args.target:
+        settings["target"] = args.target
+    if args.visual:
+        settings["look"] = args.visual
+    if args.style is not None:
+        settings["style"] = args.style
+    if args.rig is not None:
+        settings["rig"] = args.rig
+    if args.kind is not None:
+        settings["kind"] = args.kind
+    if args.texture_style:
+        settings["texture_style"] = "" if args.texture_style == "none" else args.texture_style
+    if args.tris is not None:
+        settings["target_tris"] = args.tris
+    if args.height is not None:
+        settings["height_m"] = args.height
+    if args.ai_back is not None:
+        settings["ai_back"] = args.ai_back
+    if settings:
+        body["settings"] = settings
+    if not body:
+        raise CliError("passe pelo menos uma opção para atualizar o projeto")
+    p = api("PATCH", f'/api/projects/{proj["id"]}', body)
+    out(args, p, f'projeto atualizado: {p["id"]}  {p["name"]} (visual: {p["settings"].get("look") or "personalizado"})')
+    return 0
+
+
+def cmd_jobs(args) -> int:
+    jobs = api("GET", "/api/jobs") or []
+    if args.project:
+        pid = project_of(args.project)["id"]
+        jobs = [j for j in jobs if j.get("project_id") == pid]
+    jobs = jobs[: args.limit]
+    out(args, jobs, "\n".join(job_line(j) for j in jobs) or "nenhum modelo")
+    return 0
+
+
+def cmd_job(args) -> int:
+    j = api("GET", f"/api/jobs/{args.job}")
+    out(args, j, job_summary(j))
+    return 0
+
+
+def local_file(src: str, save_to: str | None) -> Path:
+    """A path, or an http(s) image URL downloaded first."""
+    if re.match(r"https?://", src):
+        f = fetch_image(src, Path(save_to) if save_to else ROOT / "storage" / "inspiracao")
+        print(f"imagem baixada: {f}", file=sys.stderr)
+        return f
+    f = Path(src).expanduser().resolve()
+    if not f.is_file():
+        raise CliError(f"arquivo não encontrado: {f}")
+    return f
+
+
+def cmd_create(args) -> int:
+    """Three ways in:
+    - reference + text (default): --ref pictures (or the positional one) + --prompt; the image AI
+      redraws them as one clean front view, which becomes the 3D model;
+    - direct: only a picture (or --direct): it becomes the model as it is;
+    - text only: --prompt with --text-only (small local 3D models do poorly from words alone)."""
+    refs = list(args.ref or [])
+    direct = bool(args.source) and (args.direct or not args.prompt)
+    if args.source and not direct:
+        refs.insert(0, args.source)
+    is_geo_arg = args.visual == "geometrico"
+    if refs and not args.prompt and not is_geo_arg:
+        raise CliError("referências precisam de --prompt dizendo o que criar a partir delas")
+    if not args.source and not refs:
+        if not args.prompt:
+            raise CliError("passe --ref <imagem/url> --prompt \"o que criar\" (ou uma imagem pronta para usar direto)")
+        # geometrico generates a hard-surface reference and paints each face orthogonally
+        proj_preview = project_of(args.project)
+        is_geo = is_geo_arg or (
+            args.visual is None and (proj_preview.get("settings") or {}).get("paint") == "faces"
+        )
+        if not args.text_only and not is_geo:
+            raise CliError("sem imagem de referência o modelo sai fraco. Ache 1-3 referências e use "
+                           "--ref <arquivo|url> (repetível) com o --prompt, use --visual geometrico para objetos duros, "
+                           "ou acrescente --text-only")
+    if len(refs) > 4:
+        raise CliError("no máximo 4 referências")
+    project = project_of(args.project)
+    fields = create_params(project.get("settings") or {})
+    fields["project_id"] = project["id"]
+    files: list[tuple[str, Path]] = []
+    if direct:
+        file = local_file(args.source, args.save_to)
+        ext = file.suffix.lower()
+        if ext not in IMAGE_EXTS | MESH_EXTS:
+            raise CliError(f"tipo não suportado: {ext}")
+        if ext in MESH_EXTS:
+            fields["texture"] = False  # a mesh has no picture to paint from
+            fields["paint"] = ""
+        if args.prompt:
+            fields["description"] = args.prompt  # with the picture used as is, the text only describes it
+        fields.pop("style", None)
+        files.append(("file", file))
+    elif refs:
+        for k, r in enumerate(refs):
+            f = local_file(r, args.save_to)
+            if f.suffix.lower() not in IMAGE_EXTS:
+                raise CliError(f"referência não é imagem: {f.name}")
+            files.append(("file" if k == 0 else "refs", f))
+        fields["guide"] = True
+        if args.prompt:
+            fields["prompt"] = args.prompt
+    else:
+        fields["prompt"] = args.prompt
+    # explicit overrides win over the project's defaults
+    if args.visual:
+        lk = LOOKS[args.visual]
+        fields.update(texture=lk["texture_size"] > 0, texture_size=lk["texture_size"] or 2048,
+                      texture_style=lk["texture_style"] or None, target_tris=lk["target_tris"], flat=lk["flat"],
+                      octree_resolution=lk["octree_resolution"], paint=lk.get("paint") or None)
+    if args.title:
+        fields["title"] = args.title
+    if args.rig is not None:
+        fields["rig"] = args.rig
+    if args.no_texture:
+        fields["texture"] = False
+    if args.texture_style:
+        fields["texture_style"] = None if args.texture_style == "none" else args.texture_style
+    if args.tris is not None:
+        fields["target_tris"] = args.tris
+    if args.detail:
+        fields["octree_resolution"] = DETAIL[args.detail]
+    if args.height is not None:
+        fields["height_m"] = args.height
+    if args.flat is not None:
+        fields["flat"] = args.flat
+    if args.kind:
+        fields["preset"] = args.kind
+    if args.rig_type:
+        fields["rig_type"] = args.rig_type
+    if args.ai_rig is not None:
+        fields["ai_rig"] = args.ai_rig
+    if args.style is not None:
+        fields["style"] = args.style
+    if not fields["texture"]:
+        fields.pop("texture_style", None)
+        fields["ai_back"] = False
+    how = f" · {len(files)} referência(s)" if fields.get("guide") else ""
+    fields["note"] = args.note or (f"(via 3de{how}) {args.prompt}" if args.prompt else f"(via 3de) {files[0][1].name}")
+    body, ctype = multipart(fields, files)
+    raw, _ = request("POST", "/api/jobs", body, ctype, timeout=300)
+    return finish(args, json.loads(raw))
+
+
+def cmd_wait(args) -> int:
+    j = wait_job(args.job, args.timeout)
+    out(args, j, job_summary(j))
+    return 0 if j["status"] == "done" else 1
+
+
+def cmd_chat(args) -> int:
+    if args.job:
+        res = api("POST", f"/api/jobs/{args.job}/chat", {"message": args.message}, timeout=300)
+    else:
+        project = project_of(args.project)
+        res = api("POST", f"/api/projects/{project['id']}/chat", {"message": args.message}, timeout=300)
+    job = res.get("job")
+    text = f'IA: {res["reply"]}'
+    if res.get("download"):
+        text += f'\narquivo: {BASE}{res["download"]["url"]}'
+    if job:
+        text += f'\nnovo job: {job["id"]} ({res["action"]}) — acompanhe com `3de wait {job["id"]}`'
+    if job and args.wait:
+        print(text)
+        j = wait_job(job["id"], args.timeout)
+        out(args, j, job_summary(j))
+        return 0 if j["status"] == "done" else 1
+    out(args, res, text)
+    return 0
+
+
+def cmd_look(args) -> int:
+    j = api("GET", f"/api/jobs/{args.job}")
+    r = j.get("result") or {}
+    dest = Path(args.out or ROOT / "storage" / "look" / args.job)
+    dest.mkdir(parents=True, exist_ok=True)
+    urls: list[tuple[str, str]] = []
+    for key, label in (("image_url", "imagem_base_do_3d"), ("thumb_url", "miniatura")):
+        if r.get(key):
+            urls.append((label, r[key]))
+    for k, ref in enumerate((j.get("params") or {}).get("refs") or [], 1):  # what was sent, before the redraw
+        urls.append((f"referencia_enviada_{k}", f'/files/{j["id"]}/{Path(ref).name}'))
+    for s in r.get("stages") or []:
+        for a in s.get("artifacts") or []:
+            u = a.get("url") or ""
+            if re.search(r"\.(png|jpe?g|webp)(\?|$)", u, re.I):
+                what = a.get("role") or (f'textura_{a["map"]}' if a.get("map") else Path(u.split("?")[0]).stem)
+                urls.append((f'{s.get("worker")}_{what}', u))
+    if not urls and j.get("input_name") and Path(j["input_name"]).suffix.lower() in IMAGE_EXTS:
+        urls.append(("entrada", f'/files/{j["id"]}/{j["input_name"]}'))
+    saved, seen = [], set()
+    warn = ""
+    if j["status"] == "done" and not args.no_render:  # the 3D itself, the thing to judge
+        try:
+            f = download(f'/api/jobs/{j["id"]}/render', dest / "render_3d_frente_34_lado_costas.png", timeout=240)
+            saved.append({"label": "RENDER DO 3D (frente | 3/4 de cima | lado direito | costas)", "path": str(f)})
+        except CliError as e:
+            warn = f"(sem render do 3D: {e})"
+    for label, u in urls:
+        path = u.split("?")[0]
+        if path in seen:
+            continue
+        seen.add(path)
+        f = download(u, dest / f"{safe_name(label)}{Path(path).suffix or '.png'}")
+        saved.append({"label": label, "path": str(f)})
+    lines = [f"{s['label']}: {s['path']}" for s in saved] or ["este modelo ainda não tem imagens"]
+    if warn:
+        lines.append(warn)
+    out(args, saved, "\n".join(lines))
+    return 0
+
+
+def cmd_get(args) -> int:
+    dest = Path(args.out or ".").expanduser().resolve()
+    if not dest.suffix:
+        dest.mkdir(parents=True, exist_ok=True)
+    print(f"exportando ({args.fmt})… formatos além de glb passam pelo Blender e levam alguns segundos", file=sys.stderr)
+    f = download(f"/api/jobs/{args.job}/export/{args.fmt}", dest)
+    out(args, {"path": str(f)}, f"salvo: {f}")
+    return 0
+
+
+def cmd_fetch(args) -> int:
+    f = fetch_image(args.url, Path(args.out or ROOT / "storage" / "inspiracao"))
+    out(args, {"path": str(f)}, f"salvo: {f}")
+    return 0
+
+
+def _parse_box(raw: str) -> list[float]:
+    try:
+        vals = [float(x) for x in re.split(r"[,\s]+", raw.strip()) if x]
+    except ValueError:
+        raise CliError("caixa deve ser x0,y0,x1,y1 entre 0 e 1") from None
+    if len(vals) != 4 or not all(0 <= x <= 1 for x in vals) or vals[2] <= vals[0] or vals[3] <= vals[1]:
+        raise CliError("caixa deve ser x0,y0,x1,y1 entre 0 e 1")
+    return vals
+
+
+def _run_action(args, action: str, body: dict) -> int:
+    job = api("POST", f"/api/jobs/{args.job}/actions/{action}", body, timeout=300)
+    return finish(args, job)
+
+
+def cmd_clean(args) -> int:
+    body = {"box": _parse_box(args.box)} if args.box else {}
+    return _run_action(args, "clean", body)
+
+
+def cmd_retexture(args) -> int:
+    body: dict = {}
+    if args.description:
+        body["description"] = args.description
+    if args.focus:
+        body["focus_box"] = _parse_box(args.focus)
+    if args.colors:
+        body["colors"] = args.colors
+    if args.strength is not None:
+        body["strength"] = args.strength
+    if args.ai_back is not None:
+        body["ai_back"] = args.ai_back
+    if args.size is not None:
+        body["texture_size"] = args.size
+    return _run_action(args, "retexture", body)
+
+
+def cmd_edit(args) -> int:
+    return _run_action(args, "edit_image", {"instruction": args.instruction})
+
+
+def cmd_rig(args) -> int:
+    body: dict = {"animations": not args.no_animations, "rigid_islands": not args.no_rigid_islands, "ai_rig": not args.no_ai_rig}
+    if args.rig_type:
+        body["rig_type"] = args.rig_type
+    if args.arm_lift:
+        body["arm_lift"] = args.arm_lift
+    if args.region:
+        regions = []
+        for spec in args.region:
+            if ":" not in spec:
+                raise CliError("--region deve ser x0,y0,x1,y1:follow (ex.: 0.1,0.2,0.4,0.6:not_arms)")
+            box_raw, follow = spec.rsplit(":", 1)
+            regions.append({"box": _parse_box(box_raw), "follow": follow})
+        body["regions"] = regions
+    return _run_action(args, "rig", body)
+
+
+def cmd_stylize(args) -> int:
+    body: dict = {"preset": args.preset}
+    if args.pixels is not None:
+        body["pixels"] = args.pixels
+    if args.colors is not None:
+        body["colors"] = args.colors
+    if args.dither is not None:
+        body["dither"] = args.dither
+    if args.matte is not None:
+        body["matte"] = args.matte
+    return _run_action(args, "stylize", body)
+
+
+def cmd_reprocess(args) -> int:
+    body: dict = {"target_tris": args.tris}
+    if args.flat is not None:
+        body["flat"] = args.flat
+    return _run_action(args, "reprocess", body)
+
+
+def cmd_quality(args) -> int:
+    return _run_action(args, "quality", {"octree_resolution": DETAIL[args.detail]})
+
+
+def cmd_variation(args) -> int:
+    return _run_action(args, "variation", {})
+
+
+def cmd_mcp_config(args) -> int:
+    launcher = str(ROOT / "3de-mcp.cmd")
+    entry = {"command": launcher, "args": [], "env": {"ENGINE3D_URL": BASE}}
+    payload = {"mcpServers": {"3dengine": entry}}
+    if args.client == "claude-code":
+        text = f'claude mcp add 3dengine -- "{launcher}"'
+    elif args.client == "codex":
+        toml = f'[mcp_servers.3dengine]\ncommand = "{launcher.replace(chr(92), "/")}"\nargs = []\n'
+        text = toml
+    else:
+        text = json.dumps(payload, indent=2, ensure_ascii=False)
+    out(args, payload, text)
+    return 0
+
+
+def cmd_cancel(args) -> int:
+    j = api("POST", f"/api/jobs/{args.job}/cancel")
+    out(args, j, f'{j["id"]}: ' + ("cancelamento pedido (para em alguns segundos)" if j["status"] == "running" else j["status"]))
+    return 0
+
+
+def cmd_delete(args) -> int:
+    if not args.yes:
+        raise CliError("apagar não tem volta: repita com --yes")
+    r = api("DELETE", f"/api/jobs/{args.job}")
+    out(args, r, f'apagado: {r["deleted"]}')
+    return 0
+
+
+# ---------------------------------------------------------------------------- CLI
+def main(argv: list[str] | None = None) -> int:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="resposta crua do servidor")
+    ap = argparse.ArgumentParser(prog="3de", description="Controla o 3dengine local (gerar, ajustar e baixar modelos 3D).",
+                                 parents=[common])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def add(name: str, fn, help_: str):
+        p = sub.add_parser(name, help=help_, parents=[common])
+        p.set_defaults(fn=fn)
+        return p
+
+    def waiting(p):
+        p.add_argument("--wait", action="store_true", help="espera terminar")
+        p.add_argument("--timeout", type=float, default=1800, help="segundos (padrão 1800)")
+
+    def tristate(p, name: str, help_: str):
+        g = p.add_mutually_exclusive_group()
+        g.add_argument(f"--{name}", dest=name.replace("-", "_"), action="store_true", default=None, help=help_)
+        g.add_argument(f"--no-{name}", dest=name.replace("-", "_"), action="store_false")
+
+    add("status", cmd_status, "servidor, fila e configuração das IAs")
+    add("up", cmd_up, "inicia o servidor se estiver parado")
+    p = add("setup", cmd_setup, "verifica a máquina e o pacote de modelos (leve, padrão, alto)")
+    p.add_argument("--pack", choices=["lite", "standard", "high"], help="troca o pacote de modelos")
+    p.add_argument("--download", action="store_true", help="baixa os modelos que faltam no pacote")
+    add("projects", cmd_projects, "lista os projetos")
+
+    p = add("project-new", cmd_project_new, "cria um projeto")
+    p.add_argument("name")
+    p.add_argument("--target", choices=TARGETS, default="roblox")
+    p.add_argument("--style", help="estilo visual para o que a IA desenhar a partir de texto")
+    p.add_argument("--visual", choices=tuple(LOOKS),
+                   help="visual padrão: realista, jogo, psx, lowpoly, geometrico (objetos duros, pintado por face), pixel, forma")
+    p.add_argument("--texture-style", choices=TEX_STYLES)
+    tristate(p, "rig", "esqueleto para animar")
+
+    p = add("project-update", cmd_project_update, "atualiza ajustes padrão de um projeto")
+    p.add_argument("project", nargs="?", help="id ou nome do projeto (padrão: o usado por último)")
+    p.add_argument("--name", help="novo nome")
+    p.add_argument("--target", choices=TARGETS)
+    p.add_argument("--style")
+    p.add_argument("--visual", choices=tuple(LOOKS))
+    p.add_argument("--kind", choices=tuple(k for k in KINDS) + ("",))
+    p.add_argument("--texture-style", choices=TEX_STYLES)
+    p.add_argument("--tris", type=int)
+    p.add_argument("--height", type=float)
+    tristate(p, "rig", "esqueleto para animar")
+    tristate(p, "ai-back", "costas desenhadas por IA")
+
+    p = add("jobs", cmd_jobs, "lista os modelos recentes")
+    p.add_argument("-p", "--project")
+    p.add_argument("-n", "--limit", type=int, default=15)
+
+    p = add("job", cmd_job, "detalhes de um modelo")
+    p.add_argument("job")
+
+    p = add("create", cmd_create, "cria um modelo: referências + texto (padrão), uma imagem direto, ou só texto")
+    p.add_argument("source", nargs="?",
+                   help="imagem/URL: com --prompt vira referência (como --ref); sozinha (ou com --direct) vira o modelo "
+                        "como está; também aceita malha (glb/obj/…)")
+    p.add_argument("--ref", action="append", metavar="IMAGEM|URL",
+                   help="imagem de referência (repita até 4); a IA de imagem redesenha a partir delas + --prompt")
+    p.add_argument("--prompt", help="o que criar (com referências: o que tirar delas e o que mudar)")
+    p.add_argument("--direct", action="store_true", help="usar a imagem como está; o --prompt só descreve")
+    p.add_argument("--text-only", action="store_true", help="aceitar criar só por texto, sem referência")
+    p.add_argument("-p", "--project", help="id ou nome do projeto (padrão: o usado por último)")
+    p.add_argument("--title")
+    p.add_argument("--note", help="primeira mensagem da conversa do modelo no app")
+    p.add_argument("--kind", choices=KINDS, help="tipo do modelo")
+    p.add_argument("--visual", choices=tuple(LOOKS),
+                   help="visual de uma vez: realista, jogo, psx, lowpoly, geometrico (objetos duros com quinas retas, "
+                        "pintado por face pela IA), pixel, forma; --tris/--detail depois ajustam")
+    p.add_argument("--texture-style", choices=TEX_STYLES, help="visual retrô da textura")
+    p.add_argument("--no-texture", action="store_true", help="só a forma")
+    p.add_argument("--tris", type=int, help="limite de triângulos (0 = sem limite)")
+    p.add_argument("--detail", choices=tuple(DETAIL), help="detalhe da forma 3D: normal (rápido), medio, alto "
+                   "(objetos pequenos e cheios de detalhe; mais lento)")
+    p.add_argument("--height", type=float, help="altura real em metros")
+    p.add_argument("--style", help="sobrescreve o estilo do projeto (só para texto)")
+    p.add_argument("--save-to", help="pasta para salvar a imagem baixada de uma URL")
+    p.add_argument("--rig-type", choices=RIG_TYPES, help="tipo de esqueleto: auto, humanoid, bird (ave/galinha), quadruped")
+    tristate(p, "ai-rig", "camada de IA de visão no rigging (padrão: ligada quando configurada)")
+    tristate(p, "rig", "esqueleto para animar")
+    tristate(p, "flat", "visual facetado")
+    waiting(p)
+
+    p = add("wait", cmd_wait, "acompanha um job até terminar")
+    p.add_argument("job")
+    p.add_argument("--timeout", type=float, default=1800)
+
+    p = add("chat", cmd_chat, "pede à IA do app para mudar um modelo (ou criar um, com -p)")
+    p.add_argument("target", nargs="?", help="id do modelo; omita e use -p para falar com o projeto")
+    p.add_argument("message")
+    p.add_argument("-p", "--project")
+    waiting(p)
+
+    p = add("look", cmd_look, "salva as imagens de um modelo: render do 3D em 4 vistas, desenho base, referências, poses")
+    p.add_argument("job")
+    p.add_argument("--out")
+    p.add_argument("--no-render", action="store_true", help="não renderizar o 3D (mais rápido)")
+
+    p = add("get", cmd_get, "baixa o modelo")
+    p.add_argument("job")
+    p.add_argument("--fmt", choices=FORMATS, default="glb")
+    p.add_argument("--out", help="pasta ou caminho do arquivo (padrão: pasta atual)")
+
+    p = add("fetch", cmd_fetch, "baixa uma imagem da web (referência/inspiração)")
+    p.add_argument("url")
+    p.add_argument("--out", help="pasta (padrão: storage/inspiracao)")
+
+    p = add("clean", cmd_clean, "apaga pedaços soltos/flutuantes mantendo textura e esqueleto")
+    p.add_argument("job")
+    p.add_argument("--box", help="caixa x0,y0,x1,y1 (0..1) no mapa do corpo para limpar também pedaços encostados")
+    waiting(p)
+
+    p = add("retexture", cmd_retexture, "repinta a textura na mesma malha")
+    p.add_argument("job")
+    p.add_argument("--description", help="o que importa na textura")
+    p.add_argument("--focus", help="caixa x0,y0,x1,y1 (0..1) na imagem de referência")
+    p.add_argument("--colors", choices=("original", "delit"))
+    p.add_argument("--strength", type=float)
+    p.add_argument("--size", type=int, choices=(1024, 2048))
+    tristate(p, "ai-back", "pintar costas com IA")
+    waiting(p)
+
+    p = add("edit", cmd_edit, "edita o conteúdo via IA de imagem e refaz o 3D")
+    p.add_argument("job")
+    p.add_argument("instruction", help="instrução em inglês para o editor de imagem")
+    waiting(p)
+
+    p = add("rig", cmd_rig, "cria ou refaz esqueleto automático (humanoide, ave/galinha ou quadrúpede) e animações")
+    p.add_argument("job")
+    p.add_argument("--rig-type", choices=RIG_TYPES, help="auto (detecta), humanoid, bird (ave/galinha), quadruped")
+    p.add_argument("--arm-lift", choices=("normal", "low"))
+    p.add_argument("--region", action="append", help="x0,y0,x1,y1:follow (ex.: 0.1,0.2,0.4,0.6:not_arms)")
+    p.add_argument("--no-rigid-islands", action="store_true")
+    p.add_argument("--no-animations", action="store_true")
+    p.add_argument("--no-ai-rig", action="store_true", help="desliga análise multimodal por visão e usa só detecção geométrica")
+    waiting(p)
+
+    p = add("stylize", cmd_stylize, "aplica ou remove estilo retrô na textura (psx, pixel, lowres, none)")
+    p.add_argument("job")
+    p.add_argument("preset", choices=TEX_STYLES)
+    p.add_argument("--pixels", type=int)
+    p.add_argument("--colors", type=int)
+    tristate(p, "dither", "pontilhado PSX")
+    tristate(p, "matte", "acabamento fosco")
+    waiting(p)
+
+    p = add("reprocess", cmd_reprocess, "redecima triângulos / modo facetado a partir da malha densa")
+    p.add_argument("job")
+    p.add_argument("tris", type=int)
+    tristate(p, "flat", "faces planas / facetado")
+    waiting(p)
+
+    p = add("quality", cmd_quality, "refaz a forma 3D com mais detalhe")
+    p.add_argument("job")
+    p.add_argument("--detail", choices=tuple(DETAIL), default="alto")
+    waiting(p)
+
+    p = add("variation", cmd_variation, "gera outra semente a partir da mesma imagem")
+    p.add_argument("job")
+    waiting(p)
+
+    p = add("mcp-config", cmd_mcp_config, "mostra a configuração pronta para ligar o MCP em IAs")
+    p.add_argument("--client", choices=("generic", "claude-code", "codex"), default="generic")
+
+    p = add("cancel", cmd_cancel, "cancela um job")
+    p.add_argument("job")
+    p = add("delete", cmd_delete, "apaga um modelo")
+    p.add_argument("job")
+    p.add_argument("--yes", action="store_true")
+
+    args = ap.parse_args(argv)
+    if args.cmd == "chat":
+        args.job = args.target
+        if not args.job and not args.project:
+            args.project = None  # the most recent project
+    try:
+        return args.fn(args)
+    except CliError as e:
+        print(f"erro: {e}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

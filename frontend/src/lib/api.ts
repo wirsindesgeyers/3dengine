@@ -1,0 +1,138 @@
+import type { ChatEntry, ChatReply, DownloadState, Job, Project, ProjectSettings, Settings, SetupStatus } from "./types";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, init);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail ?? body);
+    } catch {
+      /* not json */
+    }
+    throw new Error(detail || `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export interface CreateJobOptions {
+  prompt?: string;
+  description?: string;
+  preset?: string;
+  focus_box?: string | null;
+  reference_colors?: "original" | "delit" | null;
+  octree_resolution: number;
+  target_tris: number;
+  remove_bg: "auto" | "always" | "never";
+  seed: number;
+  height_m: number | null;
+  flat: boolean;
+  texture: boolean;
+  texture_size: number;
+  rig: boolean;
+  rig_type?: string;
+  ai_rig?: boolean;
+  ai_back?: boolean;
+  guide?: boolean;
+  batch: boolean;
+  style?: string;
+  project_id?: string;
+  note?: string;
+  title?: string;
+  texture_style?: string;
+  paint?: string;
+}
+
+export function createJob(file: File | null, opts: CreateJobOptions, refs?: File[]): Promise<Job> {
+  const form = new FormData();
+  if (file) form.append("file", file);
+  for (const r of refs ?? []) form.append("refs", r);
+  for (const [k, v] of Object.entries(opts)) {
+    if (v !== null && v !== undefined && v !== "") form.append(k, String(v));
+  }
+  return request<Job>("/api/jobs", { method: "POST", body: form });
+}
+
+export const runJobAction = (jobId: string, action: string, body: Record<string, unknown> = {}) =>
+  request<Job>(`/api/jobs/${jobId}/actions/${action}`, json("POST", body));
+
+export const sendChat = (projectId: string, jobId: string | null, message: string, region?: number[] | null) =>
+  request<ChatReply>(`/api/projects/${projectId}/chat`, json("POST", { message, job_id: jobId, region: region ?? null }));
+
+export const createProject = (name: string, settings: Partial<ProjectSettings>) =>
+  request<Project>("/api/projects", json("POST", { name, settings }));
+export const updateProject = (id: string, patch: { name?: string; settings?: Partial<ProjectSettings> }) =>
+  request<Project>(`/api/projects/${id}`, json("PATCH", patch));
+export const deleteProject = (id: string) => request<{ deleted: string; jobs: number }>(`/api/projects/${id}`, { method: "DELETE" });
+export const getChat = (thread: string) => request<ChatEntry[]>(`/api/chats/${thread}`);
+
+export const getSettings = () => request<Settings>("/api/settings");
+export const putSettings = (patch: Record<string, unknown>) => request<Settings>("/api/settings", json("PUT", patch));
+export const testSettings = (what: "llm" | "vision" | "image" | "blender" | "provider", provider?: string) =>
+  request<{ ok: boolean; msg: string }>("/api/settings/test", json("POST", provider ? { what, provider } : { what }));
+export const listProviderModels = (provider: string) =>
+  request<{ provider: string; models: string[]; text_models: string[]; image_models: string[] }>(
+    `/api/settings/models?provider=${encodeURIComponent(provider)}`,
+  );
+
+export const getSetup = () => request<SetupStatus>("/api/setup");
+export const putSetup = (patch: { pack?: string; done?: boolean }) => request<SetupStatus>("/api/setup", json("PUT", patch));
+export const startDownload = (pack: string) => request<DownloadState>("/api/setup/download", json("POST", { pack }));
+export const cancelDownload = () => request<DownloadState>("/api/setup/download/cancel", { method: "POST" });
+
+export const cancelJob = (id: string) => request<Job>(`/api/jobs/${id}/cancel`, { method: "POST" });
+export const retryJob = (id: string) => request<Job>(`/api/jobs/${id}/retry`, { method: "POST" });
+export const deleteJob = (id: string) => request<{ deleted: string }>(`/api/jobs/${id}`, { method: "DELETE" });
+/** A model = the first job of a conversation thread and every version made from it. */
+export const renameModel = (thread: string, title: string) =>
+  request<{ thread: string; title: string }>(`/api/threads/${thread}`, json("PATCH", { title }));
+export const deleteModel = (thread: string) => request<{ deleted: string[] }>(`/api/threads/${thread}`, { method: "DELETE" });
+
+export interface StorageUsage {
+  models_bytes: number;
+  jobs_bytes: number;
+  cache_bytes: number;
+  free_bytes: number;
+  freed_bytes?: number;
+  failed?: number;
+}
+export const getStorage = () => request<StorageUsage>("/api/storage");
+export const cleanStorage = () => request<StorageUsage>("/api/storage/clean", { method: "POST" });
+
+export const exportUrl = (id: string, fmt: string) => `/api/jobs/${id}/export/${fmt}`;
+
+export function uploadThumb(id: string, blob: Blob): Promise<{ thumb_url: string }> {
+  const form = new FormData();
+  form.append("file", blob, "thumb.jpg");
+  return request(`/api/jobs/${id}/thumb`, { method: "POST", body: form });
+}
+
+/** Gallery picture: a render of the model once the viewer has shown it, else the source image. */
+export const thumbUrl = (job: Job) => job.result?.thumb_url ?? inputUrl(job);
+
+const IMG = /\.(png|jpe?g|webp)$/i;
+/** The rig's front picture of the model (rest pose) used to mark body regions, if any. */
+export const bodyMapUrl = (job: Job) => {
+  for (const s of job.result?.stages ?? []) {
+    if (s.worker !== "rig_blender") continue;
+    const a = s.artifacts.find((x) => x.role === "body_map");
+    if (a?.url) return a.url;
+  }
+  return job.result?.rig_views?.body_map ?? null; // kept from the source (texture style, cleanup)
+};
+
+/** The model has a skeleton: built by this job, or kept from its source (texture style, cleanup). */
+export const isRigged = (job: Job) =>
+  /\+rig(\+|$)/.test(job.pipeline) || job.pipeline === "rig_existing" || job.params.rigged === true;
+
+/** The picture a job came from: the upload, or the image the AI generated. */
+export const inputUrl = (job: Job) => {
+  if (job.input_name && IMG.test(job.input_name)) return `/files/${job.id}/${job.input_name}`;
+  return job.result?.image_url ?? null;
+};

@@ -1,0 +1,12 @@
+# Lint for real bugs (undefined names, syntax that only newer Pythons accept, bad escapes...).
+# Style is left to the authors; run:  uvx ruff check
+target-version = "py311"
+line-length = 130
+extend-exclude = ["workers/third_party", "workers/envs", "frontend", "storage"]
+
+[lint]
+select = ["E9", "F", "B", "PLE"]
+ignore = ["B008", "B905", "E731", "B023", "B007", "F401"]
+
+[lint.per-file-ignores]
+"backend/tests/*" = ["F811"]  # pytest fixtures imported from other test modules

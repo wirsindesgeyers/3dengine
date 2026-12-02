@@ -1,0 +1,25 @@
+# --- runtime data: models, jobs, database, API keys (storage/settings.json) ---
+storage/
+
+# --- third-party code cloned by setup.ps1 ---
+workers/third_party/
+
+# --- Python ---
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# --- Node / frontend build (setup.ps1 builds it) ---
+node_modules/
+frontend/dist/
+
+# --- editors, OS, local agent config ---
+.claude/
+.vscode/
+.idea/
+*.log
+Thumbs.db
+.DS_Store

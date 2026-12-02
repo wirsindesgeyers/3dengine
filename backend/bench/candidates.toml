@@ -1,0 +1,42 @@
+# Benchmark candidates. Each one runs as an isolated worker through WorkerManager.
+#   id                unique name in results.csv
+#   worker            folder under workers/ (with worker.toml)
+#   params            passed to the worker (paths starting with "fixtures/" resolve to backend/bench/fixtures)
+#   requires          files under storage/ that must exist, otherwise the candidate is skipped
+#   min_free_ram_mb   preflight: skip if the system has less free RAM than this (override: --force)
+
+[[candidate]]
+id = "gpu_probe"
+worker = "gpu_probe"
+params = { sysmem_test = true }
+min_free_ram_mb = 2500
+
+[[candidate]]
+id = "birefnet"
+worker = "bg_remove"
+params = { model = "birefnet", input = "fixtures/robot_gray.png", size = 1024 }
+requires = ["models/birefnet/model.safetensors"]
+min_free_ram_mb = 3000
+
+# --- image -> 3D (input: framed RGBA) --------------------------------------------
+
+[[candidate]]
+id = "hy3d2mini_turbo_256"
+worker = "shape_hy3d"
+params = { input = "fixtures/robot_rgba.png", steps = 5, octree_resolution = 256, num_chunks = 20000 }
+requires = ["models/hy3d2mini_turbo/hunyuan3d-dit-v2-mini-turbo/model.fp16.safetensors"]
+min_free_ram_mb = 4000
+
+[[candidate]]
+id = "hy3d2mini_turbo_380"
+worker = "shape_hy3d"
+params = { input = "fixtures/robot_rgba.png", steps = 5, octree_resolution = 380, num_chunks = 20000 }
+requires = ["models/hy3d2mini_turbo/hunyuan3d-dit-v2-mini-turbo/model.fp16.safetensors"]
+min_free_ram_mb = 4000
+
+[[candidate]]
+id = "birefnet_lite"
+worker = "bg_remove"
+params = { model = "birefnet_lite", input = "fixtures/robot_gray.png", size = 1024 }
+requires = ["models/birefnet_lite/model.safetensors"]
+min_free_ram_mb = 3000

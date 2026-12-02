@@ -1,0 +1,41 @@
+# Shared GPU environment for torch-based workers (gpu_probe, bg_remove, 3D shape workers).
+# Split into its own env only when a worker needs conflicting versions; uv hardlinks
+# packages from its cache, so extra envs with the same torch cost little disk.
+[project]
+name = "env-gpu"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "torch>=2.7",
+    "torchvision",
+    "numpy",
+    "pillow",
+    "psutil",
+    "safetensors",
+    "huggingface_hub",
+    "transformers>=4.45,<5", # BiRefNet/Hunyuan remote code is written against 4.x
+    "accelerate",
+    "timm",
+    "kornia",
+    "einops",
+    "trimesh",
+    "diffusers>=0.39.0",
+    "scikit-image>=0.26.0",
+    "pymeshlab>=2025.7.post1",
+    "opencv-python-headless>=5.1.0.95",
+    "pyyaml>=6.0.4",
+    "omegaconf>=2.4.0",
+    "xatlas>=0.0.11",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

@@ -1,0 +1,410 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { CreateJobOptions } from "../../lib/api";
+import { bodyMapUrl } from "../../lib/api";
+import { WEIGHTS, fmtTris, lookLabel } from "../../lib/presets";
+import { useStore } from "../../lib/store";
+import type { Job, Paint, Project, TextureStyle } from "../../lib/types";
+import BoxPicker, { type Box } from "../../ui/BoxPicker";
+import { Disclosure } from "../../ui/Controls";
+import { IconArrowUp, IconImage, IconPaperclip, IconSliders, IconTarget, IconX } from "../../ui/icons";
+import { useDismiss } from "../../ui/useDismiss";
+import { KindPicker, LookPicker, Seg, Toggle } from "../projects/ProjectDialog";
+
+const IMAGE = /\.(png|jpe?g|webp)$/i;
+const MESH = /\.(glb|gltf|obj|ply|stl)$/i;
+const ACCEPT = ".png,.jpg,.jpeg,.webp,.glb,.gltf,.obj,.ply,.stl";
+
+export interface Attachment {
+  file: File;
+  url: string | null; // object URL for images
+}
+
+/** Per-creation options; they start from the project's defaults. */
+export interface CreateOpts {
+  kind: string;
+  texture_size: 0 | 1024 | 2048;
+  target_tris: number;
+  octree_resolution: number;
+  rig: boolean;
+  rig_type: string;
+  ai_rig: boolean;
+  flat: boolean;
+  ai_back: boolean;
+  faithful: boolean;
+  remove_bg: "auto" | "always" | "never";
+  batch: boolean;
+  texture_style: TextureStyle;
+  paint: Paint;
+}
+
+export const optsOf = (p: Project): CreateOpts => ({
+  kind: p.settings.kind,
+  texture_size: p.settings.texture_size,
+  target_tris: p.settings.target_tris,
+  octree_resolution: p.settings.octree_resolution,
+  rig: p.settings.rig,
+  rig_type: "auto",
+  ai_rig: true,
+  flat: p.settings.flat,
+  ai_back: p.settings.ai_back,
+  faithful: p.settings.faithful,
+  remove_bg: "auto",
+  batch: false,
+  texture_style: p.settings.texture_style ?? "",
+  paint: p.settings.paint ?? "",
+});
+
+/** The form fields of POST /api/jobs for one file (or a text prompt when `file` is null). */
+export function createOptions(o: CreateOpts, p: Project, file: File | null, extra: Partial<CreateJobOptions>): CreateJobOptions {
+  const textured = !(file && MESH.test(file.name)) && o.texture_size > 0;
+  return {
+    preset: o.kind,
+    octree_resolution: o.octree_resolution,
+    target_tris: o.target_tris,
+    remove_bg: o.remove_bg,
+    seed: 1234,
+    height_m: p.settings.height_m,
+    flat: o.flat,
+    texture: textured,
+    texture_size: o.texture_size || 2048,
+    rig: o.rig,
+    rig_type: o.rig ? o.rig_type : undefined,
+    ai_rig: o.rig ? o.ai_rig : undefined,
+    ai_back: textured && o.ai_back,
+    reference_colors: textured && !o.faithful ? "delit" : null,
+    batch: o.batch,
+    style: p.settings.style || undefined,
+    texture_style: textured && o.texture_style ? o.texture_style : undefined,
+    paint: o.paint || undefined,
+    project_id: p.id,
+    ...extra,
+  };
+}
+
+export interface Outgoing {
+  text: string;
+  files: Attachment[];
+  multiRef?: boolean;
+  focus: Box | null;
+  opts: CreateOpts;
+  custom: boolean; // options differ from the project's defaults
+  region: Box | null;
+}
+
+export default function Composer({ project, job, sending, onSend }: {
+  project: Project;
+  job: Job | null;
+  sending: boolean;
+  onSend: (m: Outgoing) => Promise<boolean>;
+}) {
+  const select = useStore((s) => s.select);
+  const showToast = useStore((s) => s.showToast);
+  const imageAI = useStore((s) => !!s.settings?.status.image);
+  const [text, setText] = useState("");
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const [multiMode, setMultiMode] = useState<"refs" | "batch">("refs");
+  const [focus, setFocus] = useState<Box | null>(null);
+  const [opts, setOpts] = useState<CreateOpts>(() => optsOf(project));
+  const [region, setRegion] = useState<Box | null>(null);
+  const [pop, setPop] = useState<null | "opts" | "region" | "focus">(null);
+  const [dragging, setDragging] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const areaRef = useRef<HTMLTextAreaElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const closePop = useCallback(() => setPop(null), []);
+  useDismiss(popRef, pop !== null, closePop);
+
+  // the project's defaults change -> start from them again
+  const defaults = optsOf(project);
+  const defaultsKey = JSON.stringify(defaults);
+  useEffect(() => setOpts(JSON.parse(defaultsKey)), [defaultsKey]);
+  const custom = JSON.stringify(opts) !== defaultsKey;
+
+  // a marked body region belongs to the model it was drawn on
+  useEffect(() => setRegion(null), [job?.id]);
+
+  const creating = files.length > 0 || !job;
+  const map = job && job.status === "done" ? bodyMapUrl(job) : null;
+
+  const attach = useCallback(
+    (list: FileList | File[] | null | undefined) => {
+      const all = Array.from(list ?? []);
+      const ok = all.filter((f) => IMAGE.test(f.name) || MESH.test(f.name));
+      if (all.length && !ok.length) return showToast("Formato não suportado. Use PNG, JPG, WebP ou GLB, OBJ, PLY, STL.");
+      if (!ok.length) return;
+      select(null); // an attachment always starts a new model
+      setFiles((prev) => {
+        const next = [...prev, ...ok.map((file) => ({ file, url: IMAGE.test(file.name) ? URL.createObjectURL(file) : null }))];
+        return next.slice(0, 50);
+      });
+      areaRef.current?.focus();
+    },
+    [select, showToast],
+  );
+  const dropFile = (i: number) =>
+    setFiles((prev) => {
+      const f = prev[i];
+      if (f?.url) URL.revokeObjectURL(f.url);
+      if (i === 0) setFocus(null);
+      return prev.filter((_, k) => k !== i);
+    });
+
+  // drop or paste a file anywhere in the workspace
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+    let depth = 0;
+    const enter = (e: DragEvent) => hasFiles(e) && (depth++, setDragging(true));
+    const over = (e: DragEvent) => hasFiles(e) && e.preventDefault();
+    const leave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (!depth) setDragging(false);
+    };
+    const drop = (e: DragEvent) => {
+      depth = 0;
+      setDragging(false);
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      attach(e.dataTransfer?.files);
+    };
+    const paste = (e: ClipboardEvent) => {
+      const fl = e.clipboardData?.files;
+      if (!fl?.length) return;
+      e.preventDefault();
+      attach(fl);
+    };
+    const external = (e: Event) => attach((e as CustomEvent<File[]>).detail);
+    const pick = () => inputRef.current?.click();
+    window.addEventListener("dragenter", enter);
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    window.addEventListener("paste", paste);
+    window.addEventListener("attach-files", external);
+    window.addEventListener("pick-files", pick);
+    return () => {
+      window.removeEventListener("dragenter", enter);
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+      window.removeEventListener("paste", paste);
+      window.removeEventListener("attach-files", external);
+      window.removeEventListener("pick-files", pick);
+    };
+  }, [attach]);
+
+  // grow with the text, up to a limit
+  useLayoutEffect(() => {
+    const el = areaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [text]);
+
+  const canSend = !sending && (files.length > 0 || text.trim().length > 1);
+  const send = async () => {
+    if (!canSend) return;
+    const sent = text;
+    const allImages = files.length > 1 && files.length <= 4 && files.every((f) => !!f.url);
+    const multiRef = allImages && multiMode === "refs" && imageAI && sent.trim().length > 0;
+    setText(""); // the message shows in the list right away; it comes back here if sending fails
+    setPop(null);
+    const ok = await onSend({ text: sent.trim(), files, multiRef, focus, opts, custom, region });
+    if (!ok) return setText((t) => t || sent);
+    files.forEach((f) => f.url && URL.revokeObjectURL(f.url));
+    setFiles([]);
+    setFocus(null);
+    setRegion(null);
+    setPop(null);
+  };
+
+  const placeholder = files.length
+    ? "Algo a caprichar? ex.: foca no rosto, quero igual ao desenho"
+    : !job
+      ? imageAI
+        ? "Descreva um modelo, ou anexe uma imagem"
+        : "Anexe ou arraste uma imagem para criar um modelo"
+      : job.status === "done"
+        ? "Peça uma mudança: deixa mais leve, a capa estica quando ele mexe o braço…"
+        : "Dá para pedir mudanças quando ficar pronto";
+
+  const summary = [lookLabel(opts), fmtTris(opts.target_tris), opts.rig && "esqueleto"].filter(Boolean).join(" · ");
+  const textured = opts.texture_size > 0;
+
+  return (
+    <div className="composer-wrap" ref={popRef}>
+      {dragging && (
+        <div className="drop-veil" aria-hidden>
+          <div>
+            <IconImage size={22} />
+            <b>Solte para criar um modelo</b>
+            <span>Imagem (PNG, JPG, WebP) ou malha (GLB, OBJ, PLY, STL)</span>
+          </div>
+        </div>
+      )}
+
+      {pop === "opts" && (
+        <div className="pop opts-pop from-bottom-left" role="dialog" aria-label="Ajustes desta criação">
+          <div className="pop-head">
+            <b>Ajustes desta criação</b>
+            {custom && <button className="link-btn" onClick={() => setOpts(defaults)}>Voltar ao padrão do projeto</button>}
+          </div>
+          <LookPicker value={opts} onPick={(f) => setOpts({ ...opts, ...f })} />
+          <Row label="Tipo">
+            <KindPicker value={opts.kind} onPick={(kind, rig) => setOpts({ ...opts, kind, ...(rig === null ? {} : { rig }) })} />
+          </Row>
+          <div className="toggles">
+            <Toggle checked={opts.rig} onChange={(v) => setOpts({ ...opts, rig: v })} label="Esqueleto para animar" />
+          </div>
+          {opts.rig && (
+            <>
+              <Row label="Corpo">
+                <Seg
+                  value={opts.rig_type}
+                  options={[
+                    { value: "auto", label: "Auto" },
+                    { value: "humanoid", label: "Humanoide" },
+                    { value: "bird", label: "Ave" },
+                    { value: "quadruped", label: "4 patas" },
+                  ]}
+                  onChange={(v) => setOpts({ ...opts, rig_type: v })}
+                />
+              </Row>
+              <div className="toggles">
+                <Toggle checked={opts.ai_rig} onChange={(v) => setOpts({ ...opts, ai_rig: v })} label="IA de Visão no esqueleto" hint="Ajuda em asas, bonés e proporções" />
+              </div>
+            </>
+          )}
+          <Disclosure label="Mais opções">
+            <Row label="Peso">
+              <Seg value={opts.target_tris} options={WEIGHTS} onChange={(v) => setOpts({ ...opts, target_tris: v })} />
+            </Row>
+            <Row label="Fundo">
+              <Seg value={opts.remove_bg} options={[{ value: "auto", label: "Auto" }, { value: "always", label: "Remover" }, { value: "never", label: "Manter" }] as const}
+                onChange={(v) => setOpts({ ...opts, remove_bg: v })} />
+            </Row>
+            <div className="toggles">
+              {textured && <Toggle checked={opts.faithful} onChange={(v) => setOpts({ ...opts, faithful: v })} label="Manter as cores da imagem" />}
+              {textured && <Toggle checked={opts.ai_back && imageAI} disabled={!imageAI} onChange={(v) => setOpts({ ...opts, ai_back: v })}
+                label={opts.paint === "faces" ? "Desenhar todos os lados com IA" : "Desenhar as costas com IA"} />}
+              <Toggle checked={opts.batch} onChange={(v) => setOpts({ ...opts, batch: v })} label="Sem pressa" hint="Roda depois das outras criações" />
+            </div>
+          </Disclosure>
+        </div>
+      )}
+
+      {pop === "region" && map && (
+        <div className="pop region-pop from-bottom-left" role="dialog" aria-label="Marcar no corpo">
+          <div className="pop-head">
+            <b>Marque a parte com problema</b>
+            <span className="hint">Arraste um retângulo sobre o modelo</span>
+          </div>
+          <BoxPicker src={map} box={region} drawing label="aqui" alt="Frente do modelo"
+            onBox={(b) => { setRegion(b); if (b) { setPop(null); areaRef.current?.focus(); } }} />
+        </div>
+      )}
+
+      {pop === "focus" && files[0]?.url && (
+        <div className="pop region-pop from-bottom-left" role="dialog" aria-label="Área importante">
+          <div className="pop-head">
+            <b>Área mais importante</b>
+            <span className="hint">Ganha mais resolução de textura</span>
+          </div>
+          <BoxPicker src={files[0].url} box={focus} drawing label="foco" alt="Imagem anexada"
+            onBox={(b) => { setFocus(b); if (b) setPop(null); }} />
+        </div>
+      )}
+
+      <form className={`composer${creating ? " creating" : ""}`} onSubmit={(e) => { e.preventDefault(); send(); }}>
+        {(files.length > 0 || region) && (
+          <div className="attachments">
+            {files.map((f, i) => (
+              <div key={f.file.name + i} className="attachment">
+                {f.url ? (
+                  <button type="button" className="att-thumb" onClick={() => i === 0 && opts.texture_size > 0 && setPop(pop === "focus" ? null : "focus")}
+                    title={i === 0 && opts.texture_size > 0 ? "Marcar a área mais importante" : f.file.name}>
+                    <img src={f.url} alt={f.file.name} />
+                    {i === 0 && focus && <span className="att-flag">foco</span>}
+                  </button>
+                ) : (
+                  <span className="att-file">{f.file.name.split(".").pop()?.toUpperCase()}</span>
+                )}
+                <button type="button" className="att-x" onClick={() => dropFile(i)} aria-label={`Remover ${f.file.name}`}>
+                  <IconX size={11} />
+                </button>
+              </div>
+            ))}
+            {region && (
+              <span className="tag">
+                <IconTarget size={13} /> região marcada
+                <button type="button" onClick={() => setRegion(null)} aria-label="Limpar a região"><IconX size={11} /></button>
+              </span>
+            )}
+          </div>
+        )}
+        <textarea
+          id="composer-input"
+          ref={areaRef}
+          className="composer-input"
+          rows={1}
+          placeholder={placeholder}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              send();
+            }
+          }}
+          aria-label="Mensagem"
+        />
+        <div className="composer-bar">
+          <button type="button" className="icon-btn sm" onClick={() => inputRef.current?.click()} title="Anexar imagem ou malha" aria-label="Anexar arquivo">
+            <IconPaperclip />
+          </button>
+          {creating && (
+            <button type="button" className={`opt-chip${custom ? " custom" : ""}`} aria-expanded={pop === "opts"} onClick={() => setPop(pop === "opts" ? null : "opts")}
+              title="Ajustes desta criação">
+              <IconSliders size={14} />
+              <span>{summary}</span>
+            </button>
+          )}
+          {!creating && map && (
+            <button type="button" className={`opt-chip${region ? " custom" : ""}`} aria-expanded={pop === "region"} onClick={() => setPop(pop === "region" ? null : "region")}
+              title="Marcar uma parte do corpo para a IA">
+              <IconTarget size={14} />
+              <span>Marcar no corpo</span>
+            </button>
+          )}
+          <div className="spacer" />
+          {files.length > 1 && files.length <= 4 && files.every((f) => !!f.url) && imageAI && (
+            <Seg
+              value={multiMode}
+              options={[
+                { value: "refs", label: "1 modelo" },
+                { value: "batch", label: `${files.length} em lote` },
+              ]}
+              onChange={(v) => setMultiMode(v)}
+            />
+          )}
+          {files.length > 1 && (!imageAI || files.length > 4 || !files.every((f) => !!f.url)) && (
+            <span className="att-count">{files.length} modelos</span>
+          )}
+          <button type="submit" className="send" disabled={!canSend} aria-label="Enviar">
+            <IconArrowUp size={16} />
+          </button>
+        </div>
+        <input ref={inputRef} type="file" hidden multiple accept={ACCEPT} onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
+      </form>
+    </div>
+  );
+}
+
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="opt-row">
+      <span className="opt-label">{label}</span>
+      <div className="opt-ctl">{children}</div>
+    </div>
+  );
+}

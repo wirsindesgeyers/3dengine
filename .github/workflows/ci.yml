@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    # the worker manager uses Windows Job Objects; no GPU is needed for the tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Lint (real bugs only, see ruff.toml)
+        run: uvx ruff check
+      - name: Tests (includes MCP/CLI parity contract)
+        working-directory: backend
+        run: uv run pytest -q
+      - name: MCP stdio handshake smoke check
+        run: |
+          uv run --quiet --no-sync --project backend python -c "
+          import asyncio
+          from mcp import ClientSession, StdioServerParameters
+          from mcp.client.stdio import stdio_client
+          async def main():
+              params = StdioServerParameters(command=r'.\3de-mcp.cmd', args=['--no-auto-start'])
+              async with stdio_client(params) as (r, w):
+                  async with ClientSession(r, w) as s:
+                      init = await s.initialize()
+                      tools = await s.list_tools()
+                      assert init.server_info.name == '3dengine'
+                      assert len(tools.tools) >= 20
+          asyncio.run(main())
+          "
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm run build

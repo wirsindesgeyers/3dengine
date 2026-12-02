@@ -1,0 +1,10 @@
+name = "shape_hy3d"
+entry = "main.py"
+env = "gpu"
+pythonpath = ["../third_party/Hunyuan3D-2"]
+inputs = ["image/rgba"]
+outputs = ["mesh/glb"]
+ram_soft_limit_mb = 8000
+ram_hard_limit_mb = 10000
+timeout_s = 1800
+stall_timeout_s = 600

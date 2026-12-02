@@ -1,0 +1,10 @@
+name = "texture_faces"
+entry = "main.py"
+env = "gpu"   # CPU-only (numpy, OpenCV, trimesh) + the image API; reuses the shared env
+pythonpath = ["."]
+inputs = ["mesh/glb"]
+outputs = ["mesh/glb", "image/png"]
+ram_soft_limit_mb = 3000
+ram_hard_limit_mb = 5000
+timeout_s = 1500
+stall_timeout_s = 400

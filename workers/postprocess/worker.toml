@@ -1,0 +1,9 @@
+name = "postprocess"
+entry = "main.py"
+env = "gpu"   # CPU-only stage; reuses the env for trimesh/pymeshlab
+inputs = ["mesh/glb", "mesh/obj", "mesh/ply", "mesh/stl"]
+outputs = ["mesh/glb"]
+ram_soft_limit_mb = 6000
+ram_hard_limit_mb = 8000
+timeout_s = 900
+stall_timeout_s = 600

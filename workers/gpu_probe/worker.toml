@@ -1,0 +1,9 @@
+name = "gpu_probe"
+entry = "main.py"
+env = "gpu"
+inputs = []
+outputs = ["report/json"]
+ram_soft_limit_mb = 4000
+ram_hard_limit_mb = 6000
+timeout_s = 300
+stall_timeout_s = 120

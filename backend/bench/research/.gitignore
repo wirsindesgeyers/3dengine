@@ -1,0 +1,6 @@
+shape_views/gt/
+shape_views/views/
+shape_views/results/
+shape_views/*.json
+shape_views/*.jpg
+sheet_texture/out/

@@ -1,4 +1,4 @@
-import type { ChatEntry, ChatReply, DownloadState, Job, Project, ProjectSettings, Settings, SetupStatus } from "./types";
+import type { ChatEntry, ChatReply, DownloadState, Job, Project, ProjectSettings, Settings, SetupStatus, UpdateInfo } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
@@ -82,6 +82,8 @@ export const listProviderModels = (provider: string) =>
   );
 
 export const getSetup = () => request<SetupStatus>("/api/setup");
+export const getUpdate = (refresh = false) => request<UpdateInfo>(`/api/update${refresh ? "?refresh=1" : ""}`);
+export const applyUpdate = () => request<{ started: boolean }>("/api/update/apply", { method: "POST" });
 export const putSetup = (patch: { pack?: string; done?: boolean }) => request<SetupStatus>("/api/setup", json("PUT", patch));
 export const startDownload = (pack: string) => request<DownloadState>("/api/setup/download", json("POST", { pack }));
 export const cancelDownload = () => request<DownloadState>("/api/setup/download/cancel", { method: "POST" });

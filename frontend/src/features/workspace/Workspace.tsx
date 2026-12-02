@@ -1,3 +1,4 @@
+import UpdateButton from "../update/UpdateButton";
 import { useEffect } from "react";
 import { TARGET_LABEL } from "../../lib/presets";
 import { useStore } from "../../lib/store";
@@ -44,6 +45,7 @@ export default function Workspace({ project }: { project: Project }) {
           </button>
         </nav>
         <div className="spacer" />
+        <UpdateButton />
         <StatusMenu />
         <button className="icon-btn" onClick={() => window.dispatchEvent(new Event("open-shortcuts"))} title="Atalhos  ?" aria-label="Atalhos">
           <span className="kbd-glyph">?</span>

@@ -1,3 +1,4 @@
+import UpdateButton from "../update/UpdateButton";
 import { useRef, useState } from "react";
 import { TARGET_LABEL } from "../../lib/presets";
 import { useStore } from "../../lib/store";
@@ -31,6 +32,7 @@ export default function Home() {
           <span>3dengine</span>
         </div>
         <div className="spacer" />
+        <UpdateButton />
         <button className="icon-btn" onClick={() => window.dispatchEvent(new Event("open-shortcuts"))} title="Atalhos  ?" aria-label="Atalhos">
           <span className="kbd-glyph">?</span>
         </button>

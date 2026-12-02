@@ -63,6 +63,20 @@ export interface JobParams {
 export type Target = "roblox" | "godot" | "unity" | "unreal" | "print3d" | "free";
 /** Retro look applied on top of the paint: "" = none. */
 export type TextureStyle = "" | "psx" | "pixel" | "lowres";
+
+/** GET /api/update: this copy vs the GitHub branch it was cloned from. */
+export interface UpdateInfo {
+  supported: boolean;
+  reason?: string;
+  current?: string;
+  latest?: string;
+  behind: number;
+  commits: { id: string; date: string; title: string }[];
+  dirty?: string[];
+  blockers: string[];
+  error?: string | null;
+  last_update?: string | null;
+}
 /** "" = multiview diffusion + projected picture; "faces" = each side painted by the image AI. */
 export type Paint = "" | "faces";
 

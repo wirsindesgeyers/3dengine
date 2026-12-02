@@ -824,3 +824,15 @@ details.more .toggles { border-top: 0; margin-top: 2px; padding-top: 0; }
 }
 
 .storage-row { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 12px; }
+
+/* in-app update (features/update) */
+.update-pill { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 99px;
+  font-size: 12px; color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-line);
+  transition: background-color var(--t-fast) var(--ease-out); }
+.update-pill:hover { background: var(--hover); }
+.update-list { display: grid; gap: 6px; margin: 4px 0 10px; max-height: 260px; overflow: auto; }
+.update-list li { display: grid; grid-template-columns: 56px 1fr; gap: 8px; font-size: 13px; line-height: 1.4; }
+.meter.indeterminate { margin-top: 14px; }
+.meter.indeterminate i { width: 35%; background: var(--accent); animation: meter-slide 1.4s var(--ease-out) infinite; }
+@keyframes meter-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) { .meter.indeterminate i { animation: none; width: 100%; opacity: 0.5; } }

@@ -23,6 +23,7 @@ from . import chat as chatmod
 from . import projects as projectsmod
 from . import settings as settingsmod
 from . import setup as setupmod
+from . import updates as updatesmod
 from .config import DB_PATH, FRONTEND_DIST, JOBS_DIR, STORAGE_DIR
 from .core.db import JobStore
 from .core.events import EventBus
@@ -119,6 +120,7 @@ def create_app(harness: Harness | None = None, *, serve_frontend: bool = True) -
     register_job_routes(app, h)
     projectsmod.register(app, h)
     setupmod.register(app, h)
+    updatesmod.register(app, h)
 
     @app.post("/api/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str) -> dict:

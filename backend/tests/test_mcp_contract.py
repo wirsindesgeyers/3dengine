@@ -70,6 +70,8 @@ INTENTIONALLY_EXCLUDED_ROUTES: dict[tuple[str, str], str] = {
     ("PUT", "/api/setup"): "First-run setup pack selection wizard in UI/CLI (`3de setup`).",
     ("POST", "/api/setup/download"): "Interactive multi-GB weight download wizard in UI/CLI (`3de setup --download`).",
     ("POST", "/api/setup/download/cancel"): "Cancels UI/CLI model pack download.",
+    ("GET", "/api/update"): "Software update check for the person at the machine (UI button, CLI `3de update`).",
+    ("POST", "/api/update/apply"): "Restarts the server to update the app itself: never something an agent should trigger.",
 }
 
 # Every action supported inside jobs_api.derive() must be covered by an MCP tool and a CLI subcommand.

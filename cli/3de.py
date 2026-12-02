@@ -361,6 +361,30 @@ def cmd_setup(args) -> int:
     return 0 if s["ready"] else 1
 
 
+def cmd_update(args) -> int:
+    """Is there a newer version on GitHub? --apply updates (the server restarts by itself)."""
+    u = api("GET", "/api/update?refresh=1", timeout=90)
+    if not u.get("supported"):
+        out(args, u, f'atualização automática indisponível: {u.get("reason")}')
+        return 1
+    if args.apply:
+        if u.get("blockers"):
+            raise CliError("; ".join(u["blockers"]))
+        r = api("POST", "/api/update/apply", {})
+        out(args, r, f'atualizando {r["from"]} -> {r["to"]} ({r["behind"]} mudanças): o servidor reinicia sozinho '
+                     "(acompanhe na janela do PowerShell; detalhes em storage/update.log)")
+        return 0
+    lines = [f'versão {u["current"]}' + (f' · {u["behind"]} mudanças novas no GitHub ({u.get("latest")})' if u["behind"]
+                                         else " · já é a mais nova")]
+    lines += [f'  {c["date"][:10]}  {c["title"]}' for c in u.get("commits", [])]
+    if u.get("error"):
+        lines.append(u["error"])
+    if u["behind"]:
+        lines.append("  para atualizar: 3de update --apply" + (f' (agora não dá: {"; ".join(u["blockers"])})' if u["blockers"] else ""))
+    out(args, u, "\n".join(lines))
+    return 0
+
+
 def cmd_up(args) -> int:
     try:
         api("GET", "/api/system", timeout=3)
@@ -799,6 +823,8 @@ def main(argv: list[str] | None = None) -> int:
     p = add("setup", cmd_setup, "verifica a máquina e o pacote de modelos (leve, padrão, alto)")
     p.add_argument("--pack", choices=["lite", "standard", "high"], help="troca o pacote de modelos")
     p.add_argument("--download", action="store_true", help="baixa os modelos que faltam no pacote")
+    p = add("update", cmd_update, "procura uma versão nova no GitHub (--apply atualiza e reinicia o servidor)")
+    p.add_argument("--apply", action="store_true", help="atualiza agora")
     add("projects", cmd_projects, "lista os projetos")
 
     p = add("project-new", cmd_project_new, "cria um projeto")

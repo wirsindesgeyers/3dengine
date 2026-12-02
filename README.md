@@ -68,7 +68,7 @@ seus números (veja [CONTRIBUTING.md](CONTRIBUTING.md)).
 ## Instalação
 
 ```powershell
-git clone <url-deste-repositório> 3dengine
+git clone https://github.com/wirsindesgeyers/3dengine.git 3dengine
 cd 3dengine
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
@@ -87,6 +87,18 @@ ela confere GPU, RAM, disco, ambiente e Blender, deixa você escolher o pacote e
 com barra de progresso (dá para cancelar e continuar depois).
 
 Prefere o terminal? `.\setup.ps1 -Pack standard` já baixa os modelos do pacote Padrão.
+
+### Atualizar
+
+Quando sai uma versão nova no GitHub, aparece **Atualização disponível** no topo do app, com a lista do
+que mudou. Um clique em **Atualizar agora** fecha o app, baixa a versão nova, reinstala só o que mudou
+(pacotes Python, interface) e abre de novo; a página recarrega sozinha. Seus modelos, projetos e chaves
+ficam em `storage/` e não são tocados.
+
+O botão fica bloqueado enquanto um modelo está sendo gerado ou se arquivos do projeto foram editados na
+sua cópia (para nunca sobrescrever nada). Pelo terminal: `3de update` mostra o que há de novo e
+`3de update --apply` atualiza; ou dê dois cliques em `update.cmd` com o app fechado. Só funciona em
+cópias instaladas com `git clone` (não em .zip).
 
 **Dica de desempenho:** no Painel de Controle NVIDIA → Gerenciar configurações 3D → Configurações de
 programa, adicione `workers\envs\gpu\.venv\Scripts\python.exe` e deixe *CUDA - Sysmem Fallback Policy*
@@ -130,6 +142,7 @@ Pelo terminal (`3de`), você também pode gerar, inspecionar e ajustar diretamen
 ```powershell
 3de up                                   # inicia o servidor
 3de setup                                # verifica a máquina e o pacote de modelos
+3de update                               # há versão nova no GitHub? (--apply atualiza)
 3de create foto.png -p <projeto> --wait  # imagem -> 3D
 3de create --visual geometrico --prompt "fliperama retrô" --wait  # hard-surface pintado por face
 3de clean <job> --wait                   # remove pedaços soltos sem chat

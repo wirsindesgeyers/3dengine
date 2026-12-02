@@ -35,6 +35,13 @@ export default function UpdateButton() {
   }, [info?.last_update, showToast]);
 
   useEffect(() => {
+    if (!open || phase !== "idle") return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, phase]);
+
+  useEffect(() => {
     if (phase === "idle" || !info) return;
     const from = info.current;
     const started = Date.now();

@@ -646,8 +646,30 @@ a geometria de um modelo pronto sai de graça (~15 s, zero chamadas).
   usada se vierem exatamente 4 desenhos. Cada lado reto recebe o seu painel como "imagem 2" do pedido.
   Sem ela cada chamada inventa os lados que não vê e os tons divergem entre lados. **Ainda não validada
   com chamadas reais** (créditos do Gemini esgotados em 2026-12-02); o corte e o fallback têm teste.
-- **Próximo passo sugerido**: o Hunyuan3D-2mv (forma a partir de várias vistas) usaria essa mesma
-  folha lateral para a *geometria*, não só para a pintura. Não está no pacote de modelos instalado.
+- **Hunyuan3D-2mv avaliado e descartado (2026-12-02)**, ver 4.7.
+
+### 4.7 Benchmark: forma de 1 vista (2mini) × várias vistas (2mv)
+
+Pergunta: gerar as laterais com a IA de imagem e usar o Hunyuan3D-2mv (forma a partir de frente,
+esquerda, trás e direita) daria geometria melhor que o 2mini com uma imagem? Medido sem IA de imagem:
+7 props CC0 do Poly Haven (TV, boombox, galão, orelhão, relógio de lareira, furadeira, extintor) como
+verdade, renderizados no Blender (ortográfico, fundo transparente), forma gerada por cada variante e
+comparada à malha original (normalizada pela diagonal, alinhada por ICP com escala; chamfer = distância
+média entre superfícies, F@x = fração de pontos a menos de x da outra superfície). RTX 4060, turbo,
+5 passos, octree 256.
+
+| Variante | Chamfer | F@1% | F@2,5% | Tempo |
+|---|---|---|---|---|
+| 2mini, vista frontal pura | 4,96% | 30 | 57 | 3 s |
+| **2mini, vista 3/4 de cima (o que o pipeline usa)** | **0,81%** | **82** | 95 | **3 s** |
+| 2mv turbo, 4 vistas perfeitas | 0,95% | 66 | 95 | 33 s (VAE sem FlashVDM) |
+
+Com só a frente, o 2mini não sabe a profundidade e achata o objeto (relógio, galão e orelhão viram
+placas). A vista 3/4 que o prompt geométrico já pede resolve isso, e aí o 2mini empata ou ganha do 2mv,
+que só foi melhor nos objetos redondos e cheios de partes (furadeira, extintor). Isso com vistas
+laterais *perfeitas*, o melhor caso para o 2mv; desenhadas pela IA seriam piores. Conclusão: não vale
+trocar o modelo de forma nem gastar chamadas para isso. As referências laterais continuam úteis para a
+*pintura* (4.6), não para a geometria.
 
 ---
 

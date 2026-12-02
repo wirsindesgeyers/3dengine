@@ -28,7 +28,7 @@ LLM_DEFAULT_MODELS = {
     "openai_compat": "llama3.2-vision",
 }
 IMAGE_DEFAULT_MODELS = {
-    "openai": "gpt-image-1",
+    "openai": "gpt-image-2",
     "gemini": "gemini-2.5-flash-image",
     "openai_compat": "gpt-image-1",
 }

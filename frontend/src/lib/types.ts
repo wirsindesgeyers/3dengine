@@ -176,6 +176,8 @@ export interface ProviderSettings {
   model: string;
   base_url: string;
   use_llm_key?: boolean;
+  /** image generator only (OpenAI): what each picture costs */
+  quality?: "low" | "medium" | "high";
 }
 
 export interface Settings {

@@ -284,6 +284,18 @@ export default function SettingsModal() {
               loadingModels={loadingModels[draft.image.provider]}
               onFetchModels={() => fetchModels(draft.image.provider)}
             />
+            {draft.image.provider === "openai" && (
+              <div className="field">
+                <label className="label" htmlFor="img-quality">Qualidade (OpenAI)</label>
+                <select id="img-quality" className="input" value={draft.image.quality ?? "medium"}
+                  onChange={(e) => setSec("image", { quality: e.target.value as "low" | "medium" | "high" })}>
+                  <option value="low">Baixa · mais barata, texto miúdo pode borrar</option>
+                  <option value="medium">Média · recomendada (cerca de US$ 0,05 por imagem)</option>
+                  <option value="high">Alta · cerca de 4× o custo da média</option>
+                </select>
+                <div className="hint">O visual geométrico usa umas 7 imagens por modelo.</div>
+              </div>
+            )}
             {draft.image.provider !== "none" && (
               <TestRow onTest={() => save("image")} result={tests.image} disabled={saving} note="Confere a chave e o nome do modelo; nenhuma imagem é cobrada." />
             )}

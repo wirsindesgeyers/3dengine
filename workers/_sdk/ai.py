@@ -288,6 +288,8 @@ def _generate_image(cfg: dict, prompt: str, timeout: float = 240) -> bytes:
     prov = cfg["provider"]
     if prov in ("openai", "openai_compat"):
         body = {"model": cfg["model"], "prompt": prompt, "size": "1024x1024", "n": 1}
+        if prov == "openai":
+            body["quality"] = _openai_quality(cfg)
         headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {}
         r = _post(cfg["base_url"] + "/images/generations", body, headers, timeout)
         return _image_from_openai(r, timeout)
@@ -303,7 +305,10 @@ def _edit_image(cfg: dict, images: list[bytes], instruction: str, timeout: float
     if prov in ("openai", "openai_compat"):
         boundary = uuid.uuid4().hex
         parts = []
-        for k, v in (("model", cfg["model"]), ("prompt", instruction), ("size", "1024x1024")):
+        fields = [("model", cfg["model"]), ("prompt", instruction), ("size", "1024x1024")]
+        if prov == "openai":
+            fields.append(("quality", _openai_quality(cfg)))
+        for k, v in fields:
             parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
         field = "image" if len(images) == 1 else "image[]"  # several pictures: the array form
         for n, image in enumerate(images):
@@ -327,6 +332,18 @@ def _edit_image(cfg: dict, images: list[bytes], instruction: str, timeout: float
         r = _post(f"{cfg['base_url']}/models/{cfg['model']}:generateContent", body, {"x-goog-api-key": cfg["api_key"]}, timeout)
         return _image_from_gemini(r)
     raise AIError(f"provedor de imagem desconhecido: {prov}")
+
+
+IMAGE_QUALITIES = ("low", "medium", "high")
+
+
+def _openai_quality(cfg: dict) -> str:
+    """OpenAI bills images by quality: without it gpt-image-1 picks "auto" (often high, ~4x medium).
+    Medium keeps printed text legible at a fraction of the cost; dall-e models have no such field."""
+    q = str(cfg.get("quality") or "medium")
+    if str(cfg.get("model", "")).startswith("dall-e"):
+        return "standard" if q != "high" else "hd"
+    return q if q in IMAGE_QUALITIES else "medium"
 
 
 def _image_from_openai(r: dict, timeout: float) -> bytes:

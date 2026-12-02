@@ -36,7 +36,8 @@ DEFAULTS: dict = {
     },
     "llm": {"provider": "none", "api_key": "", "model": "", "base_url": ""},
     "vision": {"provider": "same", "api_key": "", "model": "", "base_url": ""},
-    "image": {"provider": "none", "api_key": "", "model": "", "base_url": "", "use_llm_key": True},
+    "image": {"provider": "none", "api_key": "", "model": "", "base_url": "", "use_llm_key": True,
+              "quality": "medium"},  # OpenAI: low | medium | high (cost per image grows ~4x per step)
     "blender_path": "",
     "pack": "",  # model pack (app/core/packs.py); "" = not chosen yet -> the tested "standard"
     "setup_done": False,  # first-run setup finished or skipped
@@ -160,6 +161,8 @@ def update(patch: dict, storage: Path | None = None) -> dict:
             raise ValueError("provedor de visão inválido")
         if cur["image"].get("provider") not in IMAGE_PROVIDERS:
             raise ValueError("provedor de imagem inválido")
+        if cur["image"].get("quality") not in ai.IMAGE_QUALITIES:
+            raise ValueError("qualidade de imagem deve ser low, medium ou high")
         p = _path(storage)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")

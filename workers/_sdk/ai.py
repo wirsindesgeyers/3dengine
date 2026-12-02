@@ -23,7 +23,7 @@ from pathlib import Path
 
 LLM_DEFAULT_MODELS = {
     "anthropic": "claude-opus-5-5",
-    "openai": "gpt-5-mini",
+    "openai": "gpt-6-luna",
     "gemini": "gemini-2.5-flash",
     "openai_compat": "llama3.2-vision",
 }

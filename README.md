@@ -6,6 +6,10 @@ Solte uma imagem (ou descreva o que quer) e o 3dengine devolve um `.glb` limpo: 
 desenho, esqueleto com animações de teste e exportação pronta para Roblox, Godot, Unity/Unreal ou
 impressão 3D. Feito para rodar numa GPU de 8 GB com 16 GB de RAM.
 
+[![Vídeo de apresentação: um agente gera os props de um jogo pelo MCP (clique para ver o vídeo completo)](docs/promo_preview.gif)](https://github.com/wirsindesgeyers/3dengine/releases/download/v0.1.0/3dengine-promo.mp4)
+
+▶ **[Vídeo completo (54 s)](https://github.com/wirsindesgeyers/3dengine/releases/download/v0.1.0/3dengine-promo.mp4)**: um agente gera os props de um jogo pelo MCP, os modelos prontos e a interface. Todos os modelos saíram do 3dengine.
+
 ![Referência, imagem redesenhada pela IA e o modelo 3D](docs/referencia_mais_texto.png)
 
 > *English:* 3dengine is a local image-to-3D studio for game assets. It turns a picture (or a text
@@ -27,6 +31,11 @@ impressão 3D. Feito para rodar numa GPU de 8 GB com 16 GB de RAM.
   Godot (colisão automática) e FBX com LODs e colisão para Unity/Unreal.
 - **Projetos** com destino e estilo próprios, fila com estimativa de tempo e criação em lote.
 - **CLI `3de` e servidor MCP** (`3de-mcp.cmd`) para conectar Claude Code, Claude Desktop, Cursor, Codex e outros agentes de IA com retorno visual dos renders.
+
+**Visual geométrico**: cada lado pintado pela IA de imagem numa vista ortogonal, malha limpa (faces planas,
+arestas vivas, curvas ajustadas a cilindros) e sombreamento por ângulo. Todos de uma GPU de 8 GB:
+
+![Props hard-surface no visual geométrico: bomba de combustível, fliperama, relógio, videocassete, fita VHS e cartela de pilhas](docs/geometrico_vitrine.png)
 
 | Estilos de textura (original, PSX, pixel) | Esqueleto e poses de teste |
 |---|---|

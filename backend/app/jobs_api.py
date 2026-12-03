@@ -621,11 +621,23 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                     out.append((f"poses de teste: {', '.join(names)}", png_bytes_of(im)))
         return out
 
-    def submit_text(project: dict, prompt: str, title: str | None) -> dict:
+    def submit_text(project: dict, prompt: str, title: str | None, visual: str | None = None) -> dict:
         """A new model from text with the project's defaults (the chat's "create")."""
-        from .projects import create_params
+        from .projects import LOOKS, create_params
 
         cp = create_params(project.get("settings") or {})
+        if visual and visual in LOOKS:
+            lk = LOOKS[visual]
+            cp.update(
+                texture=lk["texture_size"] > 0,
+                texture_size=lk["texture_size"] or 2048,
+                texture_style=lk["texture_style"] or None,
+                target_tris=lk["target_tris"],
+                flat=lk["flat"],
+                octree_resolution=lk["octree_resolution"],
+                paint=lk.get("paint") or "",
+                candidates=lk.get("candidates", 1),
+            )
         tex_style = chatmod.clean_style(cp.get("texture_style")) if cp["texture"] else None
         if cp.get("paint") == "faces":
             need_image_ai()
@@ -635,10 +647,13 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         q.job_dir(job_id).mkdir(parents=True)
         params = {k: v for k, v in {
             "octree_resolution": cp["octree_resolution"], "target_tris": cp["target_tris"], "seed": 1234,
+            "candidates": cp.get("candidates", 1),
+            "silhouette_refine": cp.get("silhouette_refine", True),
             "height_m": cp["height_m"], "flat": cp["flat"], "texture": cp["texture"], "texture_size": cp["texture_size"],
             "remove_bg": "auto", "preset": cp["preset"], "delight": True, "ai_back": cp["ai_back"] or None,
             "prompt": prompt[:2000], "style": cp["style"], "reference_colors": cp["reference_colors"],
             "texture_style": tex_style, "paint": cp.get("paint") or None,
+            "sheet_paint": True if (cp.get("paint") == "faces" and cp["texture"]) else None,
         }.items() if v is not None or k == "height_m"}
         return q.submit(job_id, pipeline, params, input_name=None, title=(title or prompt[:60])[:120],
                         priority=PRIORITY_INTERACTIVE, project_id=project["id"])
@@ -649,7 +664,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         if step_act == "create":
             if project is None:
                 raise HTTPException(422, "abra um projeto para criar")
-            return submit_text(project, str(step_par.get("prompt") or message).strip(), step_par.get("title")), None, project
+            return submit_text(project, str(step_par.get("prompt") or message).strip(),
+                               step_par.get("title"), step_par.get("visual")), None, project
         if step_act == "rename" and src:
             title = str(step_par.get("title") or "").strip()[:120]
             if not title:
@@ -675,6 +691,20 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 raise HTTPException(409, "espere este modelo terminar para eu poder mudar alguma coisa")
             return derive(src, step_act, step_par), None, project
         return None, None, project
+
+    _CHAIN_LABELS = {
+        "clean": "limpeza de malha",
+        "retexture": "nova pintura",
+        "texture": "nova pintura",
+        "edit_image": "edição da imagem",
+        "variation": "outra versão",
+        "reprocess": "ajuste de malha",
+        "quality": "mais detalhe",
+        "rig": "esqueleto e animações",
+        "stylize": "estilo da textura",
+        "rename": "renomear",
+        "export": "exportação",
+    }
 
     def _run_chat_chain(thread: str, wait_job_id: str, rest: list[dict], project: dict | None) -> None:
         """Background runner for chained multi-step plans (e.g. clean -> rig -> export)."""
@@ -705,9 +735,10 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 chatmod.append(thread, [{"role": "assistant", "text": f"Não deu para continuar: {e.detail}", "action": "none"}], h.storage_dir)
                 h.bus.publish({"type": "chat", "thread": thread})
                 return
+            label = _CHAIN_LABELS.get(act, act)
             entry: dict = {
                 "role": "assistant",
-                "text": f"Etapa seguinte: {act}" if nxt_job else ("Pronto para baixar!" if dl else "Feito."),
+                "text": f"Próxima etapa: {label}" if nxt_job else ("Pronto para baixar!" if dl else "Feito."),
                 "action": act,
                 "job_id": nxt_job["id"] if nxt_job else None,
                 **({"download": dl} if dl else {}),
@@ -729,8 +760,9 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         action = steps[0]["action"]
         job, reply, download = None, decision["reply"], None
         rest_steps: list[dict] = []
+        cur_proj = project
         try:
-            cur_proj, cur_src = project, src
+            cur_src = src
             for i, st in enumerate(steps):
                 s_act, s_par = st["action"], st.get("params") or {}
                 nxt_job, nxt_dl, cur_proj = _exec_chat_step(cur_proj, cur_src, s_act, s_par, message)
@@ -751,7 +783,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                     "job_id": job["id"] if job else None, "via": decision.get("via"), **({"download": download} if download else {})}]
         full = chatmod.append(thread, entries, h.storage_dir) if thread else entries
         if job and rest_steps and thread:
-            threading.Thread(target=_run_chat_chain, args=(thread, job["id"], rest_steps, project), daemon=True).start()
+            threading.Thread(target=_run_chat_chain, args=(thread, job["id"], rest_steps, cur_proj), daemon=True).start()
         return {"thread": thread, "reply": reply, "action": entries[1]["action"], "job": job, "via": decision.get("via"),
                 "history": full, "download": download, "planned_steps": len(steps)}
 

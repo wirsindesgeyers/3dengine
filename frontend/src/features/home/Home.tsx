@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { TARGET_LABEL } from "../../lib/presets";
 import { useStore } from "../../lib/store";
 import type { Project } from "../../lib/types";
-import { IconCube, IconLogo, IconMore, IconPlus, IconSettings } from "../../ui/icons";
+import { IconCube, IconKey, IconLogo, IconMore, IconPlus, IconSettings } from "../../ui/icons";
 import { useDismiss } from "../../ui/useDismiss";
 
 const ago = (ts: number) => {
@@ -19,9 +19,11 @@ export default function Home() {
   const projects = useStore((s) => s.projects);
   const setProjectDialog = useStore((s) => s.setProjectDialog);
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
+  const settings = useStore((s) => s.settings);
   const setup = useStore((s) => s.setup);
   const setSetupOpen = useStore((s) => s.setSetupOpen);
   const missing = setup ? setup.checks.filter((c) => c.required && !c.ok) : [];
+  const hasAnyAI = Boolean(settings?.status.llm || settings?.status.image || settings?.status.vision);
   const list = Object.values(projects).sort((a, b) => b.updated_at - a.updated_at);
 
   return (
@@ -33,6 +35,12 @@ export default function Home() {
         </div>
         <div className="spacer" />
         <UpdateButton />
+        {settings && !hasAnyAI && (
+          <button className="ai-cta" onClick={() => setSettingsOpen(true)} title="Conecte sua chave Gemini, OpenAI, Anthropic ou Ollama local">
+            <IconKey size={13} />
+            <span>Conectar IA (opcional)</span>
+          </button>
+        )}
         <button className="icon-btn" onClick={() => window.dispatchEvent(new Event("open-shortcuts"))} title="Atalhos  ?" aria-label="Atalhos">
           <span className="kbd-glyph">?</span>
         </button>

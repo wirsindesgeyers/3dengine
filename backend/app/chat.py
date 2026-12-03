@@ -75,7 +75,7 @@ SYSTEM = """Você é o copiloto inteligente (arnês agêntico) de um estúdio lo
 Você enxerga o contexto técnico completo, a imagem de referência, as VISTAS 3D (frente, 3/4, lado, costas) e, quando há esqueleto, o MAPA DO CORPO (com grade 0..1) e as POSES de teste.
 
 Ações disponíveis (tools do estúdio):
-- create: criar modelo NOVO por texto (quando não há modelo ou usuário pede outro). params: {"prompt": descrição rica de forma/silhueta/materiais em português, "title": curto}
+- create: criar modelo NOVO por texto (quando não há modelo ou usuário pede outro). params: {"prompt": descrição rica de forma/silhueta/materiais em português, "title": curto, "visual": opcional ("geometrico" para caixas/fliperama/baús/móveis/objetos retos com botões/texto, ou "jogo"|"realista"|"psx"|"lowpoly"|"pixel"|"forma")}
 - retexture: repintar só a textura mantendo a malha. params: {"description": o que importa na textura, "focus_box": [x0,y0,x1,y1] ou null, "colors": "original" | "delit", "strength": 0.5..1.0, "sheet_paint": bool}
 - edit_image: mudar geometria/partes/roupa/acessórios (a IA edita a imagem base e reconstrói o 3D). params: {"instruction": instrução precisa em inglês para o editor de imagem}
 - variation: tentar outra semente na mesma imagem (opcional `"candidates": 1..8` para escolher a melhor forma). params: {"candidates": 1..8}
@@ -249,13 +249,65 @@ def _sanitize_step(action: str, params: dict, job: dict | None, can_image: bool,
         return None
     if action not in ("create", "project") and job is None:
         return None
-    p = dict(params or {})
-    if action == "clean":
+    p = dict(params or {}) if isinstance(params, dict) else {}
+    if action == "create":
+        from .projects import LOOKS
+
+        vis = str(p.get("visual") or "").strip().lower()
+        if vis in LOOKS:
+            p["visual"] = vis
+        else:
+            p.pop("visual", None)
+    elif action == "clean":
         p = {"box": clean_box(p.get("box")) if p.get("box") else region}
     elif action == "rig":
         p["regions"] = clean_regions(p.get("regions"))
         if region and not p["regions"]:
             p["regions"] = [{"box": region, "follow": "not_arms"}]
+        rt = str(p.get("rig_type") or "").strip().lower()
+        if rt in ("auto", "humanoid", "bird", "quadruped"):
+            p["rig_type"] = rt
+        else:
+            p.pop("rig_type", None)
+        al = str(p.get("arm_lift") or "").strip().lower()
+        if al in ("normal", "low"):
+            p["arm_lift"] = al
+        else:
+            p.pop("arm_lift", None)
+        for k in ("ai_rig", "rigid_islands", "animations"):
+            if k in p and not isinstance(p[k], bool):
+                p[k] = bool(p[k])
+    elif action == "retexture":
+        if p.get("focus_box"):
+            box = clean_box(p.get("focus_box"))
+            if box:
+                p["focus_box"] = box
+            else:
+                p.pop("focus_box", None)
+        if p.get("colors") not in ("original", "delit"):
+            p.pop("colors", None)
+        if p.get("strength") is not None:
+            try:
+                p["strength"] = round(min(1.0, max(0.3, float(p["strength"]))), 2)
+            except (TypeError, ValueError):
+                p.pop("strength", None)
+    elif action == "reprocess":
+        if p.get("target_tris") is not None:
+            try:
+                p["target_tris"] = max(200, min(500_000, int(p["target_tris"])))
+            except (TypeError, ValueError):
+                p.pop("target_tris", None)
+        for k in ("flat", "silhouette_refine"):
+            if k in p and not isinstance(p[k], bool):
+                p[k] = bool(p[k])
+    elif action == "stylize":
+        if str(p.get("preset") or "").strip().lower() in ("none", ""):
+            p = {"preset": "none"}
+        else:
+            p = clean_style(p) or {"preset": "psx"}
+    elif action == "export":
+        fmt = str(p.get("fmt") or "glb").strip().lower()
+        p["fmt"] = fmt if fmt in EXPORT_FMTS else "glb"
     elif action in ("variation", "quality") and p.get("candidates") is not None:
         try:
             p["candidates"] = max(1, min(8, int(p["candidates"])))

@@ -181,8 +181,9 @@ def list_models(provider: str, storage: Path | None = None) -> dict:
         raise ValueError(f"salve a chave de API do provedor '{provider}' primeiro")
     ids = sorted(set(ai.model_ids(cfg)))
     img_hints = ("image", "banana", "imagen", "dall")
+    util_hints = ("embedding", "embed-", "tts", "whisper", "moderation", "aqa", "veo", "transcribe", "realtime")
     image_models = [m for m in ids if any(h in m.lower() for h in img_hints)]
-    text_models = [m for m in ids if m not in image_models] or ids
+    text_models = [m for m in ids if m not in image_models and not any(u in m.lower() for u in util_hints)] or ids
     return {"provider": provider, "models": ids, "text_models": text_models, "image_models": image_models or ids}
 
 

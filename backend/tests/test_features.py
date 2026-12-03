@@ -13,7 +13,8 @@ from test_queue_api import TEST_PIPELINES, dummy_spec, png_bytes, stage, wait_st
 
 PIPES = dict(TEST_PIPELINES)
 for name in ("rig_existing", "texture_existing+rig", "reprocess_existing", "image_to_3d+rig", "rgba_to_3d+rig",
-             "image_to_3d_tex+rig", "text_to_3d_tex", "edit_to_3d_tex", "ref_to_3d_tex", "ref_to_3d_tex+rig"):
+             "image_to_3d_tex+rig", "text_to_3d_tex", "edit_to_3d_tex", "ref_to_3d_tex", "ref_to_3d_tex+rig",
+             "geo_to_3d", "geo_to_3d_tex", "geo_to_3d_tex+rig"):
     PIPES[name] = Pipeline(name, name, (stage("X"),))
 
 
@@ -492,3 +493,79 @@ def test_chat_harness_multistep_plan_and_bird_keywords(client, monkeypatch):
     assert body["job"]["params"]["rig_type"] == "bird"
     assert client.get(f"/api/jobs/{src['id']}").json()["title"] == "Galinha de Boné"
     wait_status(client, body["job"]["id"], {"done"})
+
+
+def test_small_model_resilience_and_submit_text_options(client, monkeypatch):
+    from _sdk import ai as sdk_ai
+    from app import chat as chatmod
+    from app import settings as settingsmod
+
+    # parse_json handles trailing commas from smaller/local models
+    assert sdk_ai.parse_json('{"action": "clean", "params": {"box": null,}, "reply": "ok",}')["action"] == "clean"
+
+    # _sanitize_step drops/clamps invalid values emitted by small LLMs
+    act, par = chatmod._sanitize_step(
+        "rig",
+        {"rig_type": "DRAGON", "arm_lift": "super", "ai_rig": 1, "regions": []},
+        {"id": "j1"},
+        True,
+        None,
+    )
+    assert act == "rig" and "rig_type" not in par and "arm_lift" not in par and par["ai_rig"] is True
+
+    act, par = chatmod._sanitize_step("reprocess", {"target_tris": 9999999, "flat": 1}, {"id": "j1"}, True, None)
+    assert act == "reprocess" and par["target_tris"] == 500_000 and par["flat"] is True
+
+    act, par = chatmod._sanitize_step("export", {"fmt": "OBJ"}, {"id": "j1"}, True, None)
+    assert act == "export" and par["fmt"] == "obj"
+
+    # list_models filters utility models (embeddings/tts/veo) out of text_models
+    monkeypatch.setattr(
+        settingsmod.ai,
+        "model_ids",
+        lambda cfg: ["gpt-4o-mini", "text-embedding-3-small", "whisper-1", "gpt-image-2", "tts-1"],
+    )
+    client.put("/api/settings", json={"providers": {"openai": {"api_key": "sk-test"}}})
+    res = settingsmod.list_models("openai", client.harness.storage_dir)
+    assert res["text_models"] == ["gpt-4o-mini"]
+    assert res["image_models"] == ["gpt-image-2"]
+
+    # Chat create inherits candidates/silhouette_refine/sheet_paint and supports visual override
+    proj = client.post("/api/projects", json={"name": "Arcade", "settings": {"target": "roblox", "look": "jogo"}}).json()
+    client.put("/api/settings", json={"image": {"provider": "openai", "api_key": "sk-x"}})
+    monkeypatch.setattr(chatmod.ai, "llm_config", lambda s: {"provider": "openai", "api_key": "k", "model": "m", "base_url": "u"})
+    monkeypatch.setattr(chatmod.ai, "image_config", lambda s: {"provider": "openai", "api_key": "k", "model": "m", "base_url": "u"})
+    monkeypatch.setattr(
+        chatmod.ai,
+        "llm_json",
+        lambda cfg, sys_p, usr_p, images=None, timeout=120: {
+            "action": "create",
+            "params": {"prompt": "fliperama retrô", "title": "Fliperama", "visual": "geometrico"},
+            "reply": "Criando em modo geométrico.",
+        },
+    )
+    c_res = client.post(f"/api/projects/{proj['id']}/chat", json={"message": "cria um fliperama retrô"}).json()
+    c_job = c_res["job"]
+    assert c_job["params"]["paint"] == "faces"
+    assert c_job["params"]["candidates"] == 3
+    assert c_job["params"]["sheet_paint"] is True
+    assert c_job["params"]["silhouette_refine"] is True
+    wait_status(client, c_job["id"], {"done"})
+
+
+def test_openai_compat_json_mode_fallback(monkeypatch):
+    from _sdk import ai as sdk_ai
+
+    calls = []
+
+    def fake_post(url, body, headers, timeout, content_type="application/json"):
+        calls.append(dict(body))
+        if "response_format" in body:
+            raise sdk_ai.AIError("erro HTTP 400: response_format is not supported")
+        return {"choices": [{"message": {"content": '{"ok": true}'}}]}
+
+    monkeypatch.setattr(sdk_ai, "_post", fake_post)
+    cfg = {"provider": "openai_compat", "api_key": "", "model": "qwen2.5", "base_url": "http://127.0.0.1:11434/v1"}
+    out = sdk_ai.llm_json(cfg, "sys", "usr")
+    assert out == {"ok": True}
+    assert len(calls) == 2 and "response_format" in calls[0] and "response_format" not in calls[1]

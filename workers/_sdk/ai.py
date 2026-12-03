@@ -203,7 +203,15 @@ def llm_text(cfg: dict, system: str, user: str, images: list[bytes] | None = Non
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg.get("api_key") else {}
-        r = _post(cfg["base_url"] + "/chat/completions", body, headers, timeout)
+        try:
+            r = _post(cfg["base_url"] + "/chat/completions", body, headers, timeout)
+        except AIError:
+            # Local OpenAI-compatible servers (older LM Studio, llama.cpp, some Ollama models) often
+            # reject `response_format={"type": "json_object"}` with HTTP 400; retry plain prompt once.
+            if prov == "openai_compat" and body.pop("response_format", None) is not None:
+                r = _post(cfg["base_url"] + "/chat/completions", body, headers, timeout)
+            else:
+                raise
         return ((r.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
     if prov == "gemini":
         parts = [{"inline_data": {"mime_type": m, "data": d}} for m, d in map(_png_b64, images)] + [{"text": user}]
@@ -231,10 +239,16 @@ def parse_json(text: str) -> dict:
     i, j = text.find("{"), text.rfind("}")
     if i < 0 or j <= i:
         raise AIError("a IA não devolveu JSON")
+    snippet = text[i : j + 1]
     try:
-        return json.loads(text[i : j + 1])
+        return json.loads(snippet)
     except ValueError as e:
-        raise AIError(f"JSON inválido da IA: {e}") from None
+        # Small/local models occasionally emit trailing commas before } or ]
+        cleaned = re.sub(r",\s*([}\]])", r"\1", snippet)
+        try:
+            return json.loads(cleaned)
+        except ValueError:
+            raise AIError(f"JSON inválido da IA: {e}") from None
 
 
 # ------------------------------------------------------------------ images

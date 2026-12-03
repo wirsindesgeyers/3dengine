@@ -273,13 +273,13 @@ function ExtrasStep({ status, onOpenSettings }: { status: SetupStatus; onOpenSet
   const missing = status.checks.filter((c) => c.required && !c.ok);
   const extras = [
     { c: by.blender, what: "Esqueleto automático, animações e exportar para Roblox, Godot, FBX, OBJ, USDZ e STL." },
-    { c: by.llm, what: "Entende pedidos como \"foca no rosto\" e edita o modelo pela conversa. Claude, OpenAI, Gemini ou um modelo local (Ollama)." },
-    { c: by.image, what: "Criar a partir de texto e mudar o conteúdo (\"coloca chifres\"). OpenAI ou Gemini." },
+    { c: by.llm, what: "Sua chave (BYOK) para entender pedidos livres, inspecionar juntas/acessórios com Visão e melhorar prompts. Gemini, OpenAI, Claude ou Ollama local." },
+    { c: by.image, what: "Sua chave (BYOK) para gerar modelos a partir de texto, redesenhar referências e usar o visual geométrico. OpenAI ou Gemini." },
   ].filter((x) => x.c);
   return (
     <section>
       <p className="setup-lead">
-        Sem nada disto você já cria modelos a partir de imagens. Estes extras liberam o resto.
+        A geração 3D é 100% local e já funciona sem nuvem. Conecte sua própria chave de API ou Blender para liberar criação por texto, conversa inteligente e esqueleto:
       </p>
       <ul className="check-list" role="list">
         {extras.map(({ c, what }) => (
@@ -292,7 +292,7 @@ function ExtrasStep({ status, onOpenSettings }: { status: SetupStatus; onOpenSet
           </li>
         ))}
       </ul>
-      <button className="btn sm" onClick={onOpenSettings}>Abrir Ajustes</button>
+      <button className="btn sm accent" onClick={onOpenSettings}>Configurar chaves de IA e Blender</button>
       <div className={`setup-summary ${missing.length ? "bad" : "ok"}`}>
         {missing.length ? (
           <>

@@ -167,3 +167,21 @@ export const IconCube = (p: P) => (
     <path d="M12 12v9M12 12 4 7.5M12 12l8-4.5" />
   </Svg>
 );
+export const IconEye = (p: P) => (
+  <Svg {...p}>
+    <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z" />
+    <circle cx="12" cy="12" r="2.5" />
+  </Svg>
+);
+export const IconEyeOff = (p: P) => (
+  <Svg {...p}>
+    <path d="M3 3l18 18" />
+    <path d="M10.6 6.2A9.8 9.8 0 0 1 12 6c6 0 9.5 6 9.5 6a16 16 0 0 1-3.1 3.8M6.5 6.8C4.1 8.4 2.5 12 2.5 12s3.5 6 9.5 6c1.5 0 2.9-.4 4.1-.9" />
+  </Svg>
+);
+export const IconKey = (p: P) => (
+  <Svg {...p}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="M11 12 20 3M17 6l2.5 2.5M14.5 8.5l2 2" />
+  </Svg>
+);

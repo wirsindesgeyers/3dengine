@@ -19,13 +19,12 @@ impressão 3D. Feito para rodar numa GPU de 8 GB com 16 GB de RAM.
 
 ## O que ele faz
 
-- **Imagem → 3D** com Hunyuan3D-2: recorte automático do fundo, forma watertight, malha reduzida para jogo.
+- **Imagem → 3D** com Hunyuan3D-2: recorte automático do fundo, seleção *best-of-N* na forma (`candidates`), ajuste de contorno pela silhueta e malha reduzida para jogo.
 - **Textura fiel à imagem**: a imagem original é projetada na frente do modelo em alta resolução; rosto
   em foco, cores originais e costas desenhadas pela IA de imagem (opcional).
-- **Esqueleto automático** (nomes estilo R15) com Idle, Walk, Run, Jump, Wave e Attack.
+- **Esqueleto automático e camada de Visão**: humanoide (R15), ave/galinha (com asas e clipe `Fly`) e quadrúpede, com até **18 animações de teste e jogo** (`Idle`, `Walk`, `Run`, `Jump`, `Crouch`, `Fly`, `Attack`, `Dance`, `RangeOfMotion`, etc.) e correção de acessórios por mapa do corpo.
 - **Estilos de textura**: PSX, pixel art e baixa resolução, sem refazer o modelo.
-- **Visual geométrico** para objetos duros e simples: faces planas e cada lado pintado nítido pela IA de
-  imagem (sem a cara borrada de difusão em letras, adesivos e painéis).
+- **Visual geométrico** para objetos duros e simples: faces planas pintadas por uma **folha única ortogonal** (`sheet_paint`) da IA de imagem encaixada direto nos lados (zero cara borrada de difusão em letras, adesivos e painéis).
 - **Conversa para editar**: "deixa o braço mais grosso", "foca no rosto", "coloca chifres", "exporta para Roblox".
 - **Exporta** GLB, glTF, OBJ, FBX, STL, PLY e USDZ, mais presets para Roblox (studs, ≤ 20 mil triângulos),
   Godot (colisão automática) e FBX com LODs e colisão para Unity/Unreal.
@@ -121,12 +120,16 @@ botão para limpar os arquivos temporários (conversões e prévias, que são re
 Funciona melhor com **um objeto por imagem**, de frente, com o objeto inteiro e fundo simples.
 Partes finas penduradas (fios, correntes, cordas) somem: gere a parte sólida e faça o fio no motor do jogo.
 
-### IA opcional
+### IA opcional (traga sua própria chave / BYOK)
 
-Em **Ajustes** você liga um assistente (Claude, OpenAI, Gemini ou qualquer servidor compatível com a
-API da OpenAI, como Ollama e LM Studio) e um gerador de imagem (OpenAI ou Gemini). A geração 3D é
-sempre local; para o provedor escolhido vão só o texto e uma miniatura da imagem. As chaves ficam em
-`storage/settings.json`, só no seu computador, e a interface as mostra mascaradas.
+Em **Ajustes → IA e Chaves**, cole sua chave de **Google Gemini**, **OpenAI**, **Anthropic (Claude)** ou um
+endpoint local compatível com OpenAI (**Ollama** em `:11434/v1` ou **LM Studio** em `:1234/v1`) e clique em
+**Salvar e testar**. Na primeira chave salva, o estúdio ativa automaticamente os papéis disponíveis
+(Assistente de texto, Visão 3D para juntas/acessórios e Gerador de imagem), que você pode misturar por papel
+quando quiser.
+
+A geração 3D é sempre local; para o provedor escolhido vão só o texto e miniaturas ortográficas quando
+necessário. As chaves ficam apenas em `storage/settings.json` no seu computador e a interface as exibe mascaradas.
 
 ### CLI e MCP (Agentes de IA)
 

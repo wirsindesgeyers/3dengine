@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { TARGET_LABEL } from "../../lib/presets";
 import { useStore } from "../../lib/store";
 import type { Project } from "../../lib/types";
-import { IconChevron, IconLogo, IconPanelLeft, IconSettings } from "../../ui/icons";
+import { IconChevron, IconKey, IconLogo, IconPanelLeft, IconSettings } from "../../ui/icons";
 import ChatPanel from "../chat/ChatPanel";
 import Rail from "../rail/Rail";
 import StatusMenu from "../status/StatusMenu";
@@ -15,6 +15,8 @@ export default function Workspace({ project }: { project: Project }) {
   const toggleRail = useStore((s) => s.toggleRail);
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
   const setProjectDialog = useStore((s) => s.setProjectDialog);
+  const hasAnyAI = useStore((s) => Boolean(s.settings?.status.llm || s.settings?.status.image || s.settings?.status.vision));
+  const settingsLoaded = useStore((s) => Boolean(s.settings));
 
   // [ folds the list of models (not while typing)
   useEffect(() => {
@@ -47,6 +49,12 @@ export default function Workspace({ project }: { project: Project }) {
         <div className="spacer" />
         <UpdateButton />
         <StatusMenu />
+        {settingsLoaded && !hasAnyAI && (
+          <button className="ai-cta" onClick={() => setSettingsOpen(true)} title="Conecte sua chave Gemini, OpenAI, Anthropic ou Ollama local">
+            <IconKey size={13} />
+            <span>Conectar IA</span>
+          </button>
+        )}
         <button className="icon-btn" onClick={() => window.dispatchEvent(new Event("open-shortcuts"))} title="Atalhos  ?" aria-label="Atalhos">
           <span className="kbd-glyph">?</span>
         </button>

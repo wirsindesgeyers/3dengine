@@ -55,11 +55,12 @@ def _shape(p: dict, prev: Path, hist: dict) -> dict:
         "octree_resolution": int(p.get("octree_resolution", 256)),
         "num_chunks": 20000,
         "seed": int(p.get("seed", 1234)),
+        "candidates": max(1, min(8, int(p.get("candidates") or 1))),
     }
 
 
 def _post(p: dict, prev: Path, hist: dict, *, defer_flat: bool = False) -> dict:
-    return {
+    out = {
         "input": str(prev),
         "target_tris": int(p.get("target_tris", 20000)),
         "height_m": p.get("height_m"),
@@ -70,7 +71,12 @@ def _post(p: dict, prev: Path, hist: dict, *, defer_flat: bool = False) -> dict:
         # the geometric look paints each side flat but keeps round things round (a clock rim)
         "keep_curves": p.get("paint") == "faces",
         "preset": p.get("preset") or "",
+        "silhouette_refine": bool(p.get("silhouette_refine", True)),
     }
+    img = hist.get("bg_remove") or hist.get("input")
+    if img and Path(img["path"]).suffix.lower() in IMAGE_EXTS:
+        out["image"] = str(img["path"])
+    return out
 
 
 def map_box_through_frame(box: list[float] | None, bg_data: dict | None) -> list[float] | None:
@@ -121,6 +127,7 @@ def _tex(p: dict, prev: Path, hist: dict) -> dict:
 def _faces(p: dict, prev: Path, hist: dict) -> dict:
     """Geometric look: the image AI paints each side straight-on (workers/texture_faces)."""
     image = hist.get("bg_remove") or hist["input"]
+    turnaround = bool(p.get("ai_back") or p.get("sheet_paint") is True)
     return {
         "mesh": str(prev),
         "image": str(image["path"]),
@@ -128,8 +135,9 @@ def _faces(p: dict, prev: Path, hist: dict) -> dict:
         "description": p.get("description") or p.get("prompt") or "",
         "texture_size": int(p.get("texture_size", 1024)),
         "flat": bool(p.get("flat", True)),
-        # "draw the back with AI" in this look: one sheet with every side, each side painted from its panel
-        "turnaround": bool(p.get("ai_back")),
+        # turnaround sheet paints straight sides directly when IoU >= threshold (falling back per-side)
+        "turnaround": turnaround,
+        "sheet_paint": p.get("sheet_paint") is not False,
     }
 
 

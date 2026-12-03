@@ -212,6 +212,28 @@ def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
         out["error"] = job["error"]
     if metrics:
         out["metrics"] = metrics
+    if isinstance(metrics.get("shape_selection"), dict):
+        sel = metrics["shape_selection"]
+        out["shape_selection"] = {
+            "candidates": sel.get("candidates"),
+            "selected_seed": sel.get("selected_seed"),
+            "best_score": sel.get("best_score"),
+            "silhouette_iou": sel.get("silhouette_iou"),
+            "consensus_chamfer": sel.get("consensus_chamfer"),
+            "debris_share": sel.get("debris_share"),
+            "thin_share": sel.get("thin_share"),
+            "watertight": sel.get("watertight"),
+        }
+    if isinstance(metrics.get("silhouette"), dict):
+        sil = metrics["silhouette"]
+        out["silhouette_refine"] = {
+            "applied": sil.get("applied"),
+            "iou_before": sil.get("iou_before"),
+            "iou_after": sil.get("iou_after"),
+            "iou_gain": sil.get("iou_gain"),
+            "azim": sil.get("azim"),
+            "elev": sil.get("elev"),
+        }
     if res.get("fidelity") is not None:
         out["fidelity"] = res["fidelity"]
     if res.get("model_url"):
@@ -830,6 +852,8 @@ def create_mcp_server(
         kind: Annotated[KindName | None, Field(description="Default model kind: character | creature | object | lowpoly | roblox | print3d.")] = None,
         texture_style: Annotated[TextureStyleName | None, Field(description="Optional retro texture post-filter: none | psx | pixel | lowres.")] = None,
         ai_back: Annotated[bool | None, Field(description="Have image AI draw the back view for multiview textures.")] = None,
+        candidates: Annotated[int | None, Field(ge=1, le=8, description="Default best-of-N 3D shape candidate count for new models (1-8).")] = None,
+        silhouette_refine: Annotated[bool | None, Field(description="Refine decimated mesh contours against the input image silhouette by default.")] = None,
         target_tris: Annotated[int | None, Field(ge=0, le=200000, description="Default triangle budget (0 = unlimited).")] = None,
         height_m: Annotated[float | None, Field(ge=0.01, le=1000.0, description="Default real-world height in meters.")] = None,
     ) -> dict[str, Any]:
@@ -847,6 +871,10 @@ def create_mcp_server(
             settings["texture_style"] = "" if texture_style == "none" else texture_style
         if ai_back is not None:
             settings["ai_back"] = ai_back
+        if candidates is not None:
+            settings["candidates"] = candidates
+        if silhouette_refine is not None:
+            settings["silhouette_refine"] = silhouette_refine
         if target_tris is not None:
             settings["target_tris"] = target_tris
         if height_m is not None:
@@ -864,6 +892,8 @@ def create_mcp_server(
         kind: Annotated[KindName | None, Field(description="Default model kind.")] = None,
         texture_style: Annotated[TextureStyleName | None, Field(description="Retro texture style override.")] = None,
         ai_back: Annotated[bool | None, Field(description="Default AI back-view toggle.")] = None,
+        candidates: Annotated[int | None, Field(ge=1, le=8, description="Default best-of-N 3D shape candidate count for new models (1-8).")] = None,
+        silhouette_refine: Annotated[bool | None, Field(description="Default silhouette contour refinement toggle for image-based models.")] = None,
         target_tris: Annotated[int | None, Field(ge=0, le=200000, description="Default triangle budget.")] = None,
         height_m: Annotated[float | None, Field(ge=0.01, le=1000.0, description="Default height in meters.")] = None,
     ) -> dict[str, Any]:
@@ -887,6 +917,10 @@ def create_mcp_server(
             settings["texture_style"] = "" if texture_style == "none" else texture_style
         if ai_back is not None:
             settings["ai_back"] = ai_back
+        if candidates is not None:
+            settings["candidates"] = candidates
+        if silhouette_refine is not None:
+            settings["silhouette_refine"] = silhouette_refine
         if target_tris is not None:
             settings["target_tris"] = target_tris
         if height_m is not None:
@@ -964,7 +998,9 @@ def create_mcp_server(
         target_tris: Annotated[int | None, Field(ge=0, le=500000, description="Triangle count override (0 = keep dense mesh).")] = None,
         flat: Annotated[bool | None, Field(description="Override planar/flat-shaded geometry mode.")] = None,
         height_m: Annotated[float | None, Field(ge=0.01, le=1000.0, description="Real-world height in meters.")] = None,
-        ai_back: Annotated[bool | None, Field(description="Have image AI draw the unseen sides: the back view for multiview textures; in `geometrico`, a turnaround sheet (front/right/back/left) given to each side's painting as reference, so the sides agree (+1 image call).")] = None,
+        ai_back: Annotated[bool | None, Field(description="Have image AI draw the unseen sides (back view for multiview; in `geometrico`, generates the turnaround sheet).")] = None,
+        sheet_paint: Annotated[bool | None, Field(description="In `geometrico`, draw one turnaround sheet and project its panels directly onto straight sides instead of 6 separate calls (default True).")] = None,
+        silhouette_refine: Annotated[bool | None, Field(description="Refine decimated mesh silhouette contours toward the input image in the fitted camera plane (default True for image inputs).")] = None,
         style: Annotated[str | None, Field(description="Override the project's art style prompt for this creation.")] = None,
         focus_box: Annotated[list[float] | None, Field(min_length=4, max_length=4, description="Normalized [x0, y0, x1, y1] (0..1) region on the image to prioritize during projection (e.g. face/logo).")] = None,
         texture_style: Annotated[TextureStyleName | None, Field(description="Retro texture filter: none | psx | pixel | lowres.")] = None,
@@ -972,6 +1008,7 @@ def create_mcp_server(
         texture_size: Annotated[Literal[1024, 2048] | None, Field(description="Override texture resolution (1024 or 2048).")] = None,
         remove_bg: Annotated[RemoveBgMode | None, Field(description="Background removal mode: auto | always | never (for cutouts).")] = None,
         seed: Annotated[int | None, Field(ge=0, description="Deterministic random seed for shape/texture generation.")] = None,
+        candidates: Annotated[int | None, Field(ge=1, le=8, description="Best-of-N 3D shape seeds to generate and rank by consensus, silhouette IoU, and defect checks (1-8; default 3 in `geometrico`, 1 otherwise).")] = None,
         batch: Annotated[bool, Field(description="Queue at lower batch priority so interactive edits jump ahead.")] = False,
         wait: Annotated[bool, Field(description="Wait for the GPU job to finish (up to `wait_timeout_s`) and return the 4-view render.")] = True,
         wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true` (default 180s).")] = 180,
@@ -1003,6 +1040,7 @@ def create_mcp_server(
                 flat=lk["flat"],
                 octree_resolution=lk["octree_resolution"],
                 paint=lk.get("paint") or "",
+                candidates=lk.get("candidates", 1),
             )
 
         is_geo = (fields.get("paint") == "faces")
@@ -1079,6 +1117,8 @@ def create_mcp_server(
             fields["remove_bg"] = remove_bg
         if seed is not None:
             fields["seed"] = seed
+        if candidates is not None:
+            fields["candidates"] = candidates
         if batch:
             fields["batch"] = True
         if target_tris is not None:
@@ -1095,14 +1135,19 @@ def create_mcp_server(
             fields["style"] = style
         if ai_back is not None:
             fields["ai_back"] = ai_back
+        if sheet_paint is not None:
+            fields["sheet_paint"] = sheet_paint
+        if silhouette_refine is not None:
+            fields["silhouette_refine"] = silhouette_refine
         if focus_box is not None:
             fields["focus_box"] = ",".join(str(x) for x in focus_box)
 
         if not fields.get("texture"):
             fields.pop("texture_style", None)
             fields["ai_back"] = False
-        if fields.get("paint") == "faces":
-            fields["ai_back"] = False
+            fields.pop("sheet_paint", None)
+        if fields.get("paint") == "faces" and fields.get("texture") and "sheet_paint" not in fields:
+            fields["sheet_paint"] = True
 
         how = f" · {len(upload_files)} ref(s)" if fields.get("guide") else ""
         fields["note"] = f"(via MCP{how}) {prompt_clean}" if prompt_clean else f"(via MCP) {upload_files[0][1][0]}"
@@ -1192,7 +1237,8 @@ def create_mcp_server(
         focus_box: Annotated[list[float] | None, Field(min_length=4, max_length=4, description="Normalized [x0, y0, x1, y1] (0..1) region on the reference image to prioritize.")] = None,
         colors: Annotated[Literal["original", "delit"] | None, Field(description="Color fidelity mode for multiview painting.")] = None,
         strength: Annotated[float | None, Field(ge=0.0, le=1.0, description="Reference projection strength (0..1).")] = None,
-        ai_back: Annotated[bool | None, Field(description="Have image AI draw the back view (for multiview models).")] = None,
+        ai_back: Annotated[bool | None, Field(description="Have image AI draw the back view (for multiview models) or the turnaround sheet (for `geometrico`).")] = None,
+        sheet_paint: Annotated[bool | None, Field(description="In `geometrico`, apply aligned turnaround sheet panels directly onto straight sides (True) or force per-side calls (False).")] = None,
         texture_size: Annotated[Literal[1024, 2048] | None, Field(description="Output texture resolution (1024 or 2048).")] = None,
         wait: Annotated[bool, Field(description="Wait for completion and return updated renders.")] = True,
         wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true`.")] = 180,
@@ -1207,6 +1253,7 @@ def create_mcp_server(
                 "colors": colors,
                 "strength": strength,
                 "ai_back": ai_back,
+                "sheet_paint": sheet_paint,
                 "texture_size": texture_size,
             }.items()
             if v is not None
@@ -1281,6 +1328,7 @@ def create_mcp_server(
         job_id: Annotated[str, Field(description="Finished job ID to re-decimate from its dense shape mesh.")],
         target_tris: Annotated[int, Field(ge=200, le=500000, description="New target triangle budget (200..500000).")],
         flat: Annotated[bool | None, Field(description="Enable planar flat-faceted geometry mode.")] = None,
+        silhouette_refine: Annotated[bool | None, Field(description="Refine mesh contour toward the base image silhouette (True/False).")] = None,
         wait: Annotated[bool, Field(description="Wait for completion and return updated renders.")] = True,
         wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true`.")] = 180,
         ctx: Context | None = None,
@@ -1289,6 +1337,8 @@ def create_mcp_server(
         body: dict[str, Any] = {"target_tris": target_tris}
         if flat is not None:
             body["flat"] = flat
+        if silhouette_refine is not None:
+            body["silhouette_refine"] = silhouette_refine
         job = await backend.json_req("POST", f"/api/jobs/{job_id}/actions/reprocess", json_body=body)
         return await _finish_job_response(backend, job, wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
 
@@ -1297,6 +1347,7 @@ def create_mcp_server(
         job_id: Annotated[str, Field(description="Finished job ID to regenerate from its base image.")],
         mode: Annotated[Literal["variation", "quality"], Field(description="'variation' tries a new random seed; 'quality' rebuilds the 3D shape at higher octree detail.")] = "variation",
         detail: Annotated[DetailName | None, Field(description="For mode='quality': normal (256), medio (320), or alto (380, default).")] = None,
+        candidates: Annotated[int | None, Field(ge=1, le=8, description="Best-of-N 3D shape candidates (1-8) to generate and select the cleanest mesh.")] = None,
         wait: Annotated[bool, Field(description="Wait for completion and return updated renders.")] = True,
         wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true`.")] = 180,
         ctx: Context | None = None,
@@ -1305,6 +1356,8 @@ def create_mcp_server(
         body: dict[str, Any] = {}
         if mode == "quality":
             body["octree_resolution"] = DETAIL_RESOLUTIONS[detail or "alto"]
+        if candidates is not None:
+            body["candidates"] = candidates
         job = await backend.json_req("POST", f"/api/jobs/{job_id}/actions/{mode}", json_body=body)
         return await _finish_job_response(backend, job, wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
 

@@ -278,10 +278,10 @@ def generate_image(cfg: dict, prompt: str, timeout: float = 240) -> bytes:
     return _close_model_retry(cfg, lambda c: _generate_image(c, prompt, timeout))
 
 
-def edit_image(cfg: dict, image: bytes | list[bytes], instruction: str, timeout: float = 240) -> bytes:
+def edit_image(cfg: dict, image: bytes | list[bytes], instruction: str, timeout: float = 240, size: str = "1024x1024") -> bytes:
     """An image from one or more input pictures and an instruction (edit, or draw from references)."""
     images = [image] if isinstance(image, bytes) else list(image)
-    return _close_model_retry(cfg, lambda c: _edit_image(c, images, instruction, timeout))
+    return _close_model_retry(cfg, lambda c: _edit_image(c, images, instruction, timeout, size))
 
 
 def _generate_image(cfg: dict, prompt: str, timeout: float = 240) -> bytes:
@@ -300,12 +300,13 @@ def _generate_image(cfg: dict, prompt: str, timeout: float = 240) -> bytes:
     raise AIError(f"provedor de imagem desconhecido: {prov}")
 
 
-def _edit_image(cfg: dict, images: list[bytes], instruction: str, timeout: float = 240) -> bytes:
+def _edit_image(cfg: dict, images: list[bytes], instruction: str, timeout: float = 240, size: str = "1024x1024") -> bytes:
     prov = cfg["provider"]
     if prov in ("openai", "openai_compat"):
         boundary = uuid.uuid4().hex
         parts = []
-        fields = [("model", cfg["model"]), ("prompt", instruction), ("size", "1024x1024")]
+        img_size = size if (prov == "openai" and not str(cfg.get("model", "")).startswith("dall-e")) else "1024x1024"
+        fields = [("model", cfg["model"]), ("prompt", instruction), ("size", img_size)]
         if prov == "openai":
             fields.append(("quality", _openai_quality(cfg)))
         for k, v in fields:

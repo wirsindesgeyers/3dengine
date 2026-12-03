@@ -56,7 +56,7 @@ Para conectar clientes via URL (`streamable-http` ou `sse`):
 
 ### Referências e criação
 - `fetch_reference_image` — baixa uma imagem da web, valida o formato e já devolve a imagem inline para conferência.
-- `create_model` — cria um modelo 3D (referências + prompt, `visual="geometrico"` hard-surface, imagem/malha direta ou só texto). Aceita também `texture_size`, `remove_bg`, `seed` e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
+- `create_model` — cria um modelo 3D (referências + prompt, `visual="geometrico"` hard-surface com `sheet_paint=True` por padrão aplicando folha única dos 4 lados direto na malha e `candidates=3` para seleção best-of-N, imagem/malha direta ou só texto). Aceita também `texture_size`, `remove_bg`, `seed`, `candidates` (1..8), `silhouette_refine` (ajusta o contorno da malha à silhueta da imagem, padrão `True`) e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
 
 ### Acompanhamento e inspeção visual
 - `list_models` — lista os modelos/jobs recentes com estado, métricas e próximos passos.
@@ -66,12 +66,12 @@ Para conectar clientes via URL (`streamable-http` ou `sse`):
 
 ### Refinamento direto (sem telefone sem fio)
 - `clean_model` — apaga pedaços soltos/flutuantes (ou encostados dentro de `box=[x0,y0,x1,y1]`).
-- `retexture_model` — repinta a textura na mesma malha (inclusive no modo `geometrico` por face). Com `ai_back=True` no `geometrico`, a IA de imagem desenha antes uma folha com os 4 lados e cada lado é pintado a partir do seu painel (+1 chamada; lados consistentes entre si).
+- `retexture_model` — repinta a textura na mesma malha (inclusive no modo `geometrico` por face). No `geometrico`, com `sheet_paint=True` (ou `ai_back=True`), gera uma folha única com os 4 lados e aplica os painéis alinhados diretamente nos lados retos com encaixe não rígido (caindo para chamada por lado apenas se `IoU < 0,90`); passe `sheet_paint=False` para forçar pintura individual lado a lado.
 - `edit_model_image` — edita o conteúdo da imagem base via IA de imagem e reconstrói o 3D.
 - `rig_model` — cria ou refaz o esqueleto automático (`auto`, `humanoid` R15, `bird` para aves/galinhas ou `quadruped` para 4 patas) + animações (incluindo `Fly` para aves), usando opcionalmente a camada multimodal `vision` (`ai_rig=True`), `regions` da grade `0..1` e `arm_lift="low"`.
 - `stylize_model` — aplica ou remove estilo retrô (`psx`, `pixel`, `lowres`, `none`) sem refazer malha nem esqueleto.
-- `reprocess_model` — altera orçamento de triângulos (`target_tris`) e modo facetado (`flat`) a partir da malha densa.
-- `regenerate_model` — gera nova semente (`variation`) ou mais detalhe de forma (`quality`).
+- `reprocess_model` — altera orçamento de triângulos (`target_tris`), modo facetado (`flat`) e refino de silhueta (`silhouette_refine`) a partir da malha densa.
+- `regenerate_model` — gera nova semente (`variation`) ou mais detalhe de forma (`quality`), aceitando opcionalmente `candidates` (1..8) para seleção automática best-of-N (consenso + detectores geométricos + silhueta).
 
 ### Exportação e ciclo de vida
 - `export_model` — exporta em `glb`, `roblox` (studs + R15), `godot` (`SkeletonProfileHumanoid`), `fbx_lod` (Unity Humanoid + LODs), `unreal` (UE Mannequin + LODs + `UCX_`), `fbx`, `obj`, `gltf`, `stl`, `ply` ou `usdz`.

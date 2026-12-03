@@ -14,14 +14,15 @@ from fastapi import Body, FastAPI, HTTPException
 from . import chat as chatmod
 
 # one visual choice sets the fields that only make sense together (frontend/src/lib/presets.ts LOOKS)
-_PLAIN = {"texture_style": "", "paint": ""}
+_PLAIN = {"texture_style": "", "paint": "", "candidates": 1}
 LOOKS: dict[str, dict] = {
     "realista": {**_PLAIN, "texture_size": 2048, "target_tris": 20000, "flat": False, "octree_resolution": 380},
     "jogo": {**_PLAIN, "texture_size": 1024, "target_tris": 10000, "flat": False, "octree_resolution": 256},
     "psx": {**_PLAIN, "texture_size": 1024, "texture_style": "psx", "target_tris": 3000, "flat": False, "octree_resolution": 256},
     "lowpoly": {**_PLAIN, "texture_size": 1024, "target_tris": 3000, "flat": True, "octree_resolution": 256},
     # hard-surface shape + every side painted straight-on by the image AI (needs one in Ajustes)
-    "geometrico": {**_PLAIN, "texture_size": 1024, "target_tris": 2000, "flat": True, "octree_resolution": 256, "paint": "faces"},
+    "geometrico": {**_PLAIN, "texture_size": 1024, "target_tris": 2000, "flat": True, "octree_resolution": 256,
+                   "paint": "faces", "candidates": 3},
     "pixel": {**_PLAIN, "texture_size": 1024, "texture_style": "pixel", "target_tris": 3000, "flat": False, "octree_resolution": 256},
     "forma": {**_PLAIN, "texture_size": 0, "target_tris": 0, "flat": False, "octree_resolution": 380},
 }
@@ -46,7 +47,7 @@ def clean_settings(raw: dict, base: dict | None = None) -> dict:
     if target not in TARGETS:
         raise HTTPException(422, f"destino deve ser um de {', '.join(TARGETS)}")
     out = {"target": target, **TARGETS[target], "style": "", "height_m": None, "ai_back": False, "faithful": True,
-           "texture_style": "", "paint": ""}
+           "silhouette_refine": True, "texture_style": "", "paint": ""}
     out.update({k: v for k, v in (base or {}).items() if k in out})
     out["target"] = target
     if "look" in raw:  # first, so a weight given with it still wins
@@ -87,7 +88,11 @@ def clean_settings(raw: dict, base: dict | None = None) -> dict:
             if v not in PAINTS:
                 raise HTTPException(422, "pintura deve ser vazia ou faces")
             out["paint"] = v
-        elif k in ("rig", "flat", "ai_back", "faithful"):
+        elif k == "candidates":
+            if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 8:
+                raise HTTPException(422, "candidatas de forma deve estar entre 1 e 8")
+            out["candidates"] = v
+        elif k in ("rig", "flat", "ai_back", "faithful", "silhouette_refine"):
             out[k] = bool(v)
     out["export"] = EXPORT_OF_TARGET[target]
     out["look"] = look_of(out)
@@ -120,6 +125,8 @@ def create_params(settings: dict) -> dict:
         "reference_colors": None if settings.get("faithful", True) else "delit",
         "texture_style": settings.get("texture_style") or None,
         "paint": settings.get("paint") or "",
+        "candidates": int(settings.get("candidates") or 1),
+        "silhouette_refine": bool(settings.get("silhouette_refine", True)),
     }
 
 

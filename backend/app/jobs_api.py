@@ -118,9 +118,10 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             return bool(pj) and has_shape(pj, depth + 1)
         return False
 
-    INHERIT = ("flat", "seed", "texture_size", "preset", "description", "prompt", "source_name", "target_tris",
-               "height_m", "octree_resolution", "focus_box", "reference_strength", "reference_colors", "delight",
-               "remove_bg", "style", "ai_back", "regions", "arm_lift", "rig_type", "ai_rig", "texture_style", "paint", "refs")
+    INHERIT = ("flat", "seed", "candidates", "silhouette_refine", "texture_size", "preset", "description", "prompt",
+               "source_name", "target_tris", "height_m", "octree_resolution", "focus_box", "reference_strength",
+               "reference_colors", "delight", "remove_bg", "style", "ai_back", "sheet_paint", "regions", "arm_lift",
+               "rig_type", "ai_rig", "texture_style", "paint", "refs")
 
     def painted_by_faces(src: dict) -> bool:
         return (src.get("params") or {}).get("paint") == "faces" and is_textured(src)
@@ -197,9 +198,19 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             drop = ("focus_box",) if p.get("description") and not p.get("focus_box") else ()
             if painted_by_faces(src):
                 need_image_ai()
-                return submit_derived(src, "faces_existing" + rig, "pintura por face", {"texture_size": p.get("texture_size"),
-                                      "description": p.get("description"), "ai_back": p.get("ai_back")},
-                                      image=img, seed_from="post")
+                return submit_derived(
+                    src,
+                    "faces_existing" + rig,
+                    "pintura por face",
+                    {
+                        "texture_size": p.get("texture_size"),
+                        "description": p.get("description"),
+                        "ai_back": p.get("ai_back"),
+                        "sheet_paint": p.get("sheet_paint"),
+                    },
+                    image=img,
+                    seed_from="post",
+                )
             return submit_derived(src, "texture_existing" + rig, "textura", extra, image=img, seed_from="post", drop=drop)
         if action in ("variation", "quality"):
             if img is None:
@@ -214,6 +225,11 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             if action == "quality" and octree not in (256, 320, 380):
                 raise HTTPException(422, "octree_resolution deve ser 256, 320 ou 380")
             extra = {"seed": random.randint(1, 2**31 - 1)} if action == "variation" else {"octree_resolution": octree}
+            if p.get("candidates") is not None:
+                c = p["candidates"]
+                if not isinstance(c, int) or isinstance(c, bool) or not 1 <= c <= 8:
+                    raise HTTPException(422, "candidates deve estar entre 1 e 8")
+                extra["candidates"] = c
             return submit_derived(src, pipe, "variação" if action == "variation" else "mais detalhe", extra,
                                   image=img, seed_from=None)
         if action == "reprocess":
@@ -225,6 +241,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             pipe = ("reprocess_existing" if not is_textured(src) else
                     "reprocess_faces_existing" if painted_by_faces(src) else "reprocess_tex_existing") + rig
             extra = {"target_tris": tris, "flat": bool(p.get("flat", (src.get("params") or {}).get("flat", False)))}
+            if p.get("silhouette_refine") is not None:
+                extra["silhouette_refine"] = bool(p["silhouette_refine"])
             return submit_derived(src, pipe, f"{tris // 1000 if tris >= 1000 else tris}{'k' if tris >= 1000 else ''} tris",
                                   extra, image=img, seed_from="shape")
         if action == "stylize":
@@ -306,6 +324,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         target_tris: int = Form(20000),
         remove_bg: str = Form("auto"),
         seed: int = Form(1234),
+        candidates: int | None = Form(None),
         height_m: float | None = Form(None),
         flat: bool = Form(False),
         texture: bool = Form(False),
@@ -314,6 +333,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         rig_type: str = Form("auto"),
         ai_rig: bool = Form(True),
         ai_back: bool = Form(False),
+        sheet_paint: bool | None = Form(None),
+        silhouette_refine: bool | None = Form(None),
         style: str | None = Form(None),
         batch: bool = Form(False),
         title: str | None = Form(None),
@@ -341,6 +362,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             raise HTTPException(422, "remove_bg deve ser auto, always ou never")
         if octree_resolution not in (256, 320, 380):
             raise HTTPException(422, "octree_resolution deve ser 256, 320 ou 380")
+        if candidates is not None and not (1 <= candidates <= 8):
+            raise HTTPException(422, "candidates deve estar entre 1 e 8")
         if not (0 <= target_tris <= 500_000):
             raise HTTPException(422, "target_tris fora da faixa 0–500000")
         if height_m is not None and not (0.01 <= height_m <= 1000):
@@ -421,6 +444,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             "octree_resolution": octree_resolution,
             "target_tris": target_tris,
             "seed": seed,
+            "candidates": candidates if candidates is not None else (3 if paint == "faces" else 1),
+            "silhouette_refine": True if silhouette_refine is None else silhouette_refine,
             "height_m": height_m,
             "flat": flat,
             "texture": texture,
@@ -441,6 +466,10 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             params["description"] = params.get("description") or prompt[:2000]
         if paint:
             params["paint"] = paint
+            if paint == "faces":
+                params["sheet_paint"] = True if sheet_paint is None else sheet_paint
+        elif sheet_paint is not None:
+            params["sheet_paint"] = sheet_paint
         if box:
             params["focus_box"] = box
         if rig_type and rig_type != "auto":

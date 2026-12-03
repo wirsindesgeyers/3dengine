@@ -153,11 +153,31 @@ async def test_mcp_status_projects_and_creation_flows(mcp_env):
         geo_payload = json.loads(geo_res.content[0].text)
         assert geo_payload["still_running"] is True
         assert geo_payload["job"]["pipeline"] == "geo_to_3d_tex"
+        assert h.store.get(geo_payload["job"]["id"])["params"].get("sheet_paint") is True
 
         # Wait for it via wait_job
         waited = await mcp.call_tool("wait_job", {"job_id": geo_payload["job"]["id"], "timeout_s": 30})
         waited_summary = json.loads(waited.content[0].text)
         assert waited_summary["status"] == "done"
+
+        # Explicit ai_back=True / sheet_paint=False are preserved cleanly on geometrico
+        geo_custom = json.loads(
+            (
+                await mcp.call_tool(
+                    "create_model",
+                    {
+                        "prompt": "retro clock",
+                        "visual": "geometrico",
+                        "ai_back": True,
+                        "sheet_paint": False,
+                        "project": proj["id"],
+                        "wait": False,
+                    },
+                )
+            ).content[0].text
+        )
+        geo_params = h.store.get(geo_custom["job"]["id"])["params"]
+        assert geo_params.get("ai_back") is True and geo_params.get("sheet_paint") is False
 
         # Reference image + prompt flow
         ref_file = tmp_path / "golem.png"

@@ -76,11 +76,11 @@ Você enxerga o contexto técnico completo, a imagem de referência, as VISTAS 3
 
 Ações disponíveis (tools do estúdio):
 - create: criar modelo NOVO por texto (quando não há modelo ou usuário pede outro). params: {"prompt": descrição rica de forma/silhueta/materiais em português, "title": curto}
-- retexture: repintar só a textura mantendo a malha. params: {"description": o que importa na textura, "focus_box": [x0,y0,x1,y1] ou null, "colors": "original" | "delit", "strength": 0.5..1.0}
+- retexture: repintar só a textura mantendo a malha. params: {"description": o que importa na textura, "focus_box": [x0,y0,x1,y1] ou null, "colors": "original" | "delit", "strength": 0.5..1.0, "sheet_paint": bool}
 - edit_image: mudar geometria/partes/roupa/acessórios (a IA edita a imagem base e reconstrói o 3D). params: {"instruction": instrução precisa em inglês para o editor de imagem}
-- variation: tentar outra semente na mesma imagem. params: {}
-- reprocess: refazer contagem de triângulos / visual facetado. params: {"target_tris": 500..200000, "flat": bool}
-- quality: regenerar forma com malha mais detalhada. params: {"octree_resolution": 380}
+- variation: tentar outra semente na mesma imagem (opcional `"candidates": 1..8` para escolher a melhor forma). params: {"candidates": 1..8}
+- reprocess: refazer contagem de triângulos / visual facetado. params: {"target_tris": 500..200000, "flat": bool, "silhouette_refine": bool}
+- quality: regenerar forma com malha mais detalhada. params: {"octree_resolution": 380, "candidates": 1..8}
 - rig: criar ou REFAZER esqueleto + animações (inclui clipe `Fly` para aves). params: {
     "rig_type": "auto" | "humanoid" | "bird" | "quadruped",
     "ai_rig": true (usa IA de visão para juntas, asas e bonés/acessórios),
@@ -256,6 +256,11 @@ def _sanitize_step(action: str, params: dict, job: dict | None, can_image: bool,
         p["regions"] = clean_regions(p.get("regions"))
         if region and not p["regions"]:
             p["regions"] = [{"box": region, "follow": "not_arms"}]
+    elif action in ("variation", "quality") and p.get("candidates") is not None:
+        try:
+            p["candidates"] = max(1, min(8, int(p["candidates"])))
+        except (TypeError, ValueError):
+            p.pop("candidates", None)
     return action, p
 
 

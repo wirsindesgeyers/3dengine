@@ -46,6 +46,21 @@ export interface MeshMetrics {
   };
   prompt_used?: string;
   texture_style?: string | null;
+  shape_selection?: {
+    candidates?: number;
+    selected_seed?: number;
+    best_score?: number;
+    silhouette_iou?: number | null;
+    consensus_chamfer?: number | null;
+  };
+  silhouette?: {
+    applied?: boolean;
+    iou_before?: number;
+    iou_after?: number;
+    iou_gain?: number;
+    azim?: number;
+    elev?: number;
+  };
 }
 
 export interface JobParams {
@@ -94,6 +109,8 @@ export interface ProjectSettings {
   faithful: boolean;
   texture_style: TextureStyle;
   paint: Paint;
+  candidates?: number;
+  silhouette_refine?: boolean;
   export: string;
 }
 

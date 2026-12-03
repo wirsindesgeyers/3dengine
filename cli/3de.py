@@ -63,14 +63,14 @@ DETAIL = {"normal": 256, "medio": 320, "alto": 380}  # octree resolution of the 
 # one visual choice sets texture, retro style, weight, faceting and shape detail together
 # (mirrors backend/app/projects.py LOOKS)
 LOOKS = {
-    "realista": {"texture_size": 2048, "texture_style": "", "target_tris": 20000, "flat": False, "octree_resolution": 380},
-    "jogo": {"texture_size": 1024, "texture_style": "", "target_tris": 10000, "flat": False, "octree_resolution": 256},
-    "psx": {"texture_size": 1024, "texture_style": "psx", "target_tris": 3000, "flat": False, "octree_resolution": 256},
-    "lowpoly": {"texture_size": 1024, "texture_style": "", "target_tris": 3000, "flat": True, "octree_resolution": 256},
+    "realista": {"texture_size": 2048, "texture_style": "", "target_tris": 20000, "flat": False, "octree_resolution": 380, "candidates": 1},
+    "jogo": {"texture_size": 1024, "texture_style": "", "target_tris": 10000, "flat": False, "octree_resolution": 256, "candidates": 1},
+    "psx": {"texture_size": 1024, "texture_style": "psx", "target_tris": 3000, "flat": False, "octree_resolution": 256, "candidates": 1},
+    "lowpoly": {"texture_size": 1024, "texture_style": "", "target_tris": 3000, "flat": True, "octree_resolution": 256, "candidates": 1},
     "geometrico": {"texture_size": 1024, "texture_style": "", "target_tris": 2000, "flat": True, "octree_resolution": 256,
-                   "paint": "faces"},
-    "pixel": {"texture_size": 1024, "texture_style": "pixel", "target_tris": 3000, "flat": False, "octree_resolution": 256},
-    "forma": {"texture_size": 0, "texture_style": "", "target_tris": 0, "flat": False, "octree_resolution": 380},
+                   "paint": "faces", "candidates": 3},
+    "pixel": {"texture_size": 1024, "texture_style": "pixel", "target_tris": 3000, "flat": False, "octree_resolution": 256, "candidates": 1},
+    "forma": {"texture_size": 0, "texture_style": "", "target_tris": 0, "flat": False, "octree_resolution": 380, "candidates": 1},
 }
 
 if hasattr(sys.stdout, "reconfigure"):  # Windows consoles default to cp1252: keep the accents
@@ -192,6 +192,8 @@ def create_params(settings: dict) -> dict:
         "reference_colors": None if settings.get("faithful", True) else "delit",
         "texture_style": settings.get("texture_style") or None,
         "paint": settings.get("paint") or None,
+        "candidates": int(settings.get("candidates") or 1),
+        "silhouette_refine": bool(settings.get("silhouette_refine", True)),
     }
 
 
@@ -232,6 +234,12 @@ def job_summary(j: dict) -> str:
                      + (f', textura {m["texture_size"]} px' if m.get("texture_size") else ", sem textura")
                      + (f', estilo {m["texture_style"]}' if m.get("texture_style") else ""))
         clips = [c["name"] for c in m.get("clips") or []] or m.get("animations") or []
+        if m.get("shape_selection") and (m["shape_selection"].get("candidates") or 1) > 1:
+            sel = m["shape_selection"]
+            lines.append(f'  seleção forma: melhor de {sel["candidates"]} (seed {sel["selected_seed"]}, score {sel.get("best_score")})')
+        if isinstance(m.get("silhouette"), dict) and m["silhouette"].get("applied"):
+            sil = m["silhouette"]
+            lines.append(f'  silhueta: IoU {sil.get("iou_before")} → {sil.get("iou_after")} ({sil.get("azim")}°/{sil.get("elev")}°)')
         if m.get("bones"):
             lines.append(f'  esqueleto: {m["bones"]} ossos; animações: {", ".join(clips)}')
         for n in m.get("notes") or []:
@@ -466,6 +474,10 @@ def cmd_project_update(args) -> int:
         settings["height_m"] = args.height
     if args.ai_back is not None:
         settings["ai_back"] = args.ai_back
+    if args.candidates is not None:
+        settings["candidates"] = args.candidates
+    if args.silhouette_refine is not None:
+        settings["silhouette_refine"] = args.silhouette_refine
     if settings:
         body["settings"] = settings
     if not body:
@@ -562,7 +574,8 @@ def cmd_create(args) -> int:
         lk = LOOKS[args.visual]
         fields.update(texture=lk["texture_size"] > 0, texture_size=lk["texture_size"] or 2048,
                       texture_style=lk["texture_style"] or None, target_tris=lk["target_tris"], flat=lk["flat"],
-                      octree_resolution=lk["octree_resolution"], paint=lk.get("paint") or None)
+                      octree_resolution=lk["octree_resolution"], paint=lk.get("paint") or None,
+                      candidates=lk.get("candidates", 1))
     if args.title:
         fields["title"] = args.title
     if args.rig is not None:
@@ -587,9 +600,16 @@ def cmd_create(args) -> int:
         fields["ai_rig"] = args.ai_rig
     if args.style is not None:
         fields["style"] = args.style
+    if args.sheet_paint is not None:
+        fields["sheet_paint"] = args.sheet_paint
+    if args.candidates is not None:
+        fields["candidates"] = args.candidates
+    if args.silhouette_refine is not None:
+        fields["silhouette_refine"] = args.silhouette_refine
     if not fields["texture"]:
         fields.pop("texture_style", None)
         fields["ai_back"] = False
+        fields.pop("sheet_paint", None)
     how = f" · {len(files)} referência(s)" if fields.get("guide") else ""
     fields["note"] = args.note or (f"(via 3de{how}) {args.prompt}" if args.prompt else f"(via 3de) {files[0][1].name}")
     body, ctype = multipart(fields, files)
@@ -713,6 +733,8 @@ def cmd_retexture(args) -> int:
         body["strength"] = args.strength
     if args.ai_back is not None:
         body["ai_back"] = args.ai_back
+    if args.sheet_paint is not None:
+        body["sheet_paint"] = args.sheet_paint
     if args.size is not None:
         body["texture_size"] = args.size
     return _run_action(args, "retexture", body)
@@ -756,15 +778,23 @@ def cmd_reprocess(args) -> int:
     body: dict = {"target_tris": args.tris}
     if args.flat is not None:
         body["flat"] = args.flat
+    if args.silhouette_refine is not None:
+        body["silhouette_refine"] = args.silhouette_refine
     return _run_action(args, "reprocess", body)
 
 
 def cmd_quality(args) -> int:
-    return _run_action(args, "quality", {"octree_resolution": DETAIL[args.detail]})
+    body: dict = {"octree_resolution": DETAIL[args.detail]}
+    if args.candidates is not None:
+        body["candidates"] = args.candidates
+    return _run_action(args, "quality", body)
 
 
 def cmd_variation(args) -> int:
-    return _run_action(args, "variation", {})
+    body: dict = {}
+    if args.candidates is not None:
+        body["candidates"] = args.candidates
+    return _run_action(args, "variation", body)
 
 
 def cmd_mcp_config(args) -> int:
@@ -846,6 +876,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--texture-style", choices=TEX_STYLES)
     p.add_argument("--tris", type=int)
     p.add_argument("--height", type=float)
+    p.add_argument("--candidates", type=int, help="sementes best-of-N na geração da forma (1..8)")
+    tristate(p, "silhouette-refine", "ajustar contorno da malha à silhueta da imagem (padrão: ligada)")
     tristate(p, "rig", "esqueleto para animar")
     tristate(p, "ai-back", "costas desenhadas por IA")
 
@@ -881,7 +913,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--style", help="sobrescreve o estilo do projeto (só para texto)")
     p.add_argument("--save-to", help="pasta para salvar a imagem baixada de uma URL")
     p.add_argument("--rig-type", choices=RIG_TYPES, help="tipo de esqueleto: auto, humanoid, bird (ave/galinha), quadruped")
+    p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8; padrão 3 no geometrico, 1 nos outros)")
     tristate(p, "ai-rig", "camada de IA de visão no rigging (padrão: ligada quando configurada)")
+    tristate(p, "sheet-paint", "folha única como textura no modo geometrico (padrão: ligada)")
+    tristate(p, "silhouette-refine", "ajustar contorno da malha à silhueta da imagem (padrão: ligada)")
     tristate(p, "rig", "esqueleto para animar")
     tristate(p, "flat", "visual facetado")
     waiting(p)
@@ -923,6 +958,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--strength", type=float)
     p.add_argument("--size", type=int, choices=(1024, 2048))
     tristate(p, "ai-back", "pintar costas com IA")
+    tristate(p, "sheet-paint", "aplicar folha única diretamente nos lados retos (geometrico)")
     waiting(p)
 
     p = add("edit", cmd_edit, "edita o conteúdo via IA de imagem e refaz o 3D")
@@ -953,15 +989,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job")
     p.add_argument("tris", type=int)
     tristate(p, "flat", "faces planas / facetado")
+    tristate(p, "silhouette-refine", "ajustar contorno da malha à silhueta da imagem")
     waiting(p)
 
     p = add("quality", cmd_quality, "refaz a forma 3D com mais detalhe")
     p.add_argument("job")
     p.add_argument("--detail", choices=tuple(DETAIL), default="alto")
+    p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8)")
     waiting(p)
 
     p = add("variation", cmd_variation, "gera outra semente a partir da mesma imagem")
     p.add_argument("job")
+    p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8)")
     waiting(p)
 
     p = add("mcp-config", cmd_mcp_config, "mostra a configuração pronta para ligar o MCP em IAs")

@@ -174,3 +174,77 @@ def test_turnaround_sheet_is_split_into_four_sides_or_dropped():
     named = dict(zip(("front", "right", "back", "left"), panels))
     assert panel_for("right", named) is panels[1] and panel_for("front slanted", named) is None
     assert panel_for("top", named) is None
+
+    # 2-panel landscape sheet support (expect=2)
+    pair = np.full((300, 900, 3), 255, np.uint8)
+    pair[50:250, 60:340] = (30, 80, 180)
+    pair[50:250, 520:800] = (180, 80, 30)
+    pair_panels = split_sheet(pair, expect=2)
+    assert pair_panels is not None and len(pair_panels) == 2
+
+
+def test_sheet_paint_stage_params_and_api_defaults(tmp_path):
+    hist = {"input": {"path": Path("in.png")}, "bg_remove": {"path": Path("cut.png")}}
+    st = PIPELINES["faces_existing"].stages[0]
+    p_sheet = st.build({"sheet_paint": True}, Path("m.glb"), hist)
+    assert p_sheet["turnaround"] is True and p_sheet["sheet_paint"] is True
+    p_ref_only = st.build({"ai_back": True, "sheet_paint": False}, Path("m.glb"), hist)
+    assert p_ref_only["turnaround"] is True and p_ref_only["sheet_paint"] is False
+
+    h = Harness(db_path=tmp_path / "db.sqlite", jobs_dir=tmp_path / "jobs", storage_dir=tmp_path / "storage")
+    (tmp_path / "storage").mkdir()
+    (tmp_path / "storage" / "settings.json").write_text(
+        '{"image": {"provider": "openai", "api_key": "sk-test", "model": "gpt-image-2"}}',
+        encoding="utf-8",
+    )
+    with TestClient(create_app(h, serve_frontend=False)) as c:
+        r = c.post(
+            "/api/jobs",
+            files={"file": ("cabinet.png", _png(), "image/png")},
+            data={"paint": "faces", "texture": "true", "flat": "true", "prompt": "arcade"},
+        )
+        assert r.status_code == 201, r.text
+        assert r.json()["params"]["sheet_paint"] is True
+        r2 = c.post(
+            "/api/jobs",
+            files={"file": ("cabinet.png", _png(), "image/png")},
+            data={"paint": "faces", "texture": "true", "flat": "true", "sheet_paint": "false"},
+        )
+        assert r2.status_code == 201, r2.text
+        assert r2.json()["params"]["sheet_paint"] is False
+
+
+def test_nonrigid_align_and_panel_matching():
+    np = pytest.importorskip("numpy")
+    cv2 = pytest.importorskip("cv2")
+    pytest.importorskip("scipy")
+    sys.path.insert(0, str(WORKERS / "texture_faces"))
+    from align import align_panel, foreground_mask
+    from turnaround import match_panels
+
+    # Asymmetric silhouette (bulge on left-middle) vs slanted/bulged drawing
+    sil = np.zeros((256, 256), dtype=bool)
+    pts_sil = np.array([[70, 30], [180, 50], [180, 220], [70, 220], [70, 150], [45, 130], [70, 100]], np.int32)
+    sil_u8 = np.zeros((256, 256), np.uint8)
+    cv2.fillPoly(sil_u8, [pts_sil], 1)
+    sil = sil_u8 > 0
+
+    panel = np.full((220, 180, 3), 255, np.uint8)
+    pts_pan = np.array([[45, 15], [160, 18], [160, 200], [45, 200], [45, 135], [15, 120], [45, 95]], np.int32)
+    cv2.fillPoly(panel, [pts_pan], (40, 80, 190))
+    panel[60:80, 80:120] = (254, 254, 254)  # white logo inside foreground
+
+    aligned, iou = align_panel(panel, sil)
+    fg = foreground_mask(aligned)
+    assert iou > 0.96
+    assert fg[70:180, 90:150].all()  # white interior label preserved (no hole)
+
+    # Swapped + mirrored left/right detection
+    sR = sil
+    sL = sil[:, ::-1]
+    panels = {"front": panel, "back": panel, "right": panel[:, ::-1], "left": panel}
+    fixed, notes = match_panels(panels, {"right": sR, "left": sL})
+    assert notes and any("trocados" in n or "espelhado" in n for n in notes)
+    _, iou_r = align_panel(fixed["right"], sR)
+    _, iou_l = align_panel(fixed["left"], sL)
+    assert iou_r > 0.95 and iou_l > 0.95

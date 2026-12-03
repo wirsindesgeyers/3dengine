@@ -46,7 +46,7 @@ export default function ProjectDialog() {
     if (state.mode === "edit" && project) {
       const { export: _e, ...rest } = project.settings;
       setName(project.name);
-      setDraft({ ...rest, texture_style: rest.texture_style ?? "", paint: rest.paint ?? "" });
+      setDraft({ ...rest, texture_style: rest.texture_style ?? "", paint: rest.paint ?? "", candidates: rest.candidates ?? 1, silhouette_refine: rest.silhouette_refine ?? true });
       setHeight(rest.height_m ? String(rest.height_m) : "");
     } else {
       setName("");
@@ -165,19 +165,34 @@ export default function ProjectDialog() {
                 <Row label="Peso">
                   <Seg value={draft.target_tris} options={WEIGHTS} onChange={(v) => set({ target_tris: v })} />
                 </Row>
+                <Row label="Forma 3D">
+                  <Seg
+                    value={draft.candidates ?? 1}
+                    options={[
+                      { value: 1, label: "1x rápida" },
+                      { value: 3, label: "3x melhor" },
+                      { value: 4, label: "4x segura" },
+                    ]}
+                    onChange={(v) => set({ candidates: v })}
+                  />
+                </Row>
                 <Row label="Altura">
                   <input className="input narrow" inputMode="decimal" placeholder="manter" value={height} onChange={(e) => setHeight(e.target.value)} aria-label="Altura real em metros" />
                   <span className="unit">m</span>
                 </Row>
-                {draft.texture_size > 0 && (
-                  <div className="toggles">
-                    <Toggle checked={draft.faithful} onChange={(v) => set({ faithful: v })} label="Manter as cores da imagem" hint="Desligue para fotos com luz forte" />
-                    <Toggle checked={draft.ai_back && imageAI} disabled={!imageAI} onChange={(v) => set({ ai_back: v })} label={draft.paint === "faces" ? "Desenhar todos os lados com IA" : "Desenhar as costas com IA"}
-                      hint={!imageAI ? "Precisa de um gerador de imagem em Ajustes"
-                        : draft.paint === "faces" ? "Uma folha com todos os lados guia a pintura de cada um (+1 imagem)"
-                        : "A IA de imagem cria a vista de trás"} />
-                  </div>
-                )}
+                <div className="toggles">
+                  <Toggle checked={draft.silhouette_refine ?? true} onChange={(v) => set({ silhouette_refine: v })}
+                    label="Ajustar bordas à imagem" hint="Alinha o contorno da malha sem deformar profundidade" />
+                  {draft.texture_size > 0 && (
+                    <>
+                      <Toggle checked={draft.faithful} onChange={(v) => set({ faithful: v })} label="Manter as cores da imagem" hint="Desligue para fotos com luz forte" />
+                      <Toggle checked={draft.ai_back && imageAI} disabled={!imageAI} onChange={(v) => set({ ai_back: v })} label={draft.paint === "faces" ? "Folha única dos lados (1 chamada)" : "Desenhar as costas com IA"}
+                        hint={!imageAI ? "Precisa de um gerador de imagem em Ajustes"
+                          : draft.paint === "faces" ? "Uma folha com os 4 lados vira a textura direta (~5x mais rápido e consistente)"
+                          : "A IA de imagem cria a vista de trás"} />
+                    </>
+                  )}
+                </div>
               </Disclosure>
             </div>
           )}

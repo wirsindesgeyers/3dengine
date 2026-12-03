@@ -44,6 +44,24 @@ def _min_dist(a: np.ndarray, b: np.ndarray, chunk: int = 2048) -> float:
     return float(np.sqrt(best))
 
 
+def connected_components(verts: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+    """Weld coincident vertices and return `(comp_per_face, area_per_comp, main_comp_idx)`."""
+    verts = np.asarray(verts, np.float64)
+    faces = np.asarray(faces, np.int64)
+    if len(faces) == 0:
+        return np.zeros(0, np.int64), np.zeros(0, np.float64), 0
+    size = float(np.ptp(verts, axis=0).max()) or 1.0
+    q = np.round(verts / (size * 1e-5)).astype(np.int64)
+    _, weld = np.unique(q, axis=0, return_inverse=True)
+    weld = weld.ravel()
+    comp = _components(weld[faces], int(weld.max()) + 1)
+    n = int(comp.max()) + 1
+    tri = verts[faces]
+    area = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1) / 2
+    comp_area = np.bincount(comp, weights=area, minlength=n)
+    return comp, comp_area, int(comp_area.argmax())
+
+
 def debris_mask(verts: np.ndarray, faces: np.ndarray, *, max_share: float = 0.04, min_gap: float = 0.012,
                 box: tuple[float, float, float, float] | None = None, box_share: float = 0.2,
                 up: int = 1) -> tuple[np.ndarray, list[dict]]:
@@ -60,21 +78,12 @@ def debris_mask(verts: np.ndarray, faces: np.ndarray, *, max_share: float = 0.04
     keep = np.ones(len(faces), bool)
     if len(faces) < 8:
         return keep, []
-    size = float(np.ptp(verts, axis=0).max()) or 1.0
-    height = float(np.ptp(verts[:, up])) or size
-    q = np.round(verts / (size * 1e-5)).astype(np.int64)
-    _, weld = np.unique(q, axis=0, return_inverse=True)
-    weld = weld.ravel()
-    wf = weld[faces]
-    comp = _components(wf, int(weld.max()) + 1)
-    n = int(comp.max()) + 1
+    height = float(np.ptp(verts[:, up])) or (float(np.ptp(verts, axis=0).max()) or 1.0)
+    comp, comp_area, main = connected_components(verts, faces)
+    n = len(comp_area)
     if n < 2:
         return keep, []
-    tri = verts[faces]
-    area = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1) / 2
-    comp_area = np.bincount(comp, weights=area, minlength=n)
     total = float(comp_area.sum()) or 1.0
-    main = int(comp_area.argmax())
     big = comp_area / total > max_share  # the body and other real parts (a sword, a second leg...)
     body_v = np.unique(faces[np.isin(comp, np.where(big)[0])])
     try:

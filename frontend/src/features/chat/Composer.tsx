@@ -30,11 +30,14 @@ export interface CreateOpts {
   ai_rig: boolean;
   flat: boolean;
   ai_back: boolean;
+  sheet_paint: boolean;
   faithful: boolean;
   remove_bg: "auto" | "always" | "never";
   batch: boolean;
   texture_style: TextureStyle;
   paint: Paint;
+  candidates: number;
+  silhouette_refine: boolean;
 }
 
 export const optsOf = (p: Project): CreateOpts => ({
@@ -47,11 +50,14 @@ export const optsOf = (p: Project): CreateOpts => ({
   ai_rig: true,
   flat: p.settings.flat,
   ai_back: p.settings.ai_back,
+  sheet_paint: true,
   faithful: p.settings.faithful,
   remove_bg: "auto",
   batch: false,
   texture_style: p.settings.texture_style ?? "",
   paint: p.settings.paint ?? "",
+  candidates: p.settings.candidates ?? 1,
+  silhouette_refine: p.settings.silhouette_refine ?? true,
 });
 
 /** The form fields of POST /api/jobs for one file (or a text prompt when `file` is null). */
@@ -63,6 +69,8 @@ export function createOptions(o: CreateOpts, p: Project, file: File | null, extr
     target_tris: o.target_tris,
     remove_bg: o.remove_bg,
     seed: 1234,
+    candidates: !(file && MESH.test(file.name)) ? o.candidates : undefined,
+    silhouette_refine: !(file && MESH.test(file.name)) ? o.silhouette_refine : undefined,
     height_m: p.settings.height_m,
     flat: o.flat,
     texture: textured,
@@ -71,6 +79,7 @@ export function createOptions(o: CreateOpts, p: Project, file: File | null, extr
     rig_type: o.rig ? o.rig_type : undefined,
     ai_rig: o.rig ? o.ai_rig : undefined,
     ai_back: textured && o.ai_back,
+    sheet_paint: textured && o.paint === "faces" ? o.sheet_paint : undefined,
     reference_colors: textured && !o.faithful ? "delit" : null,
     batch: o.batch,
     style: p.settings.style || undefined,
@@ -279,14 +288,33 @@ export default function Composer({ project, job, sending, onSend }: {
             <Row label="Peso">
               <Seg value={opts.target_tris} options={WEIGHTS} onChange={(v) => setOpts({ ...opts, target_tris: v })} />
             </Row>
+            <Row label="Forma 3D">
+              <Seg
+                value={opts.candidates}
+                options={[
+                  { value: 1, label: "1x rápida" },
+                  { value: 3, label: "3x melhor" },
+                  { value: 4, label: "4x segura" },
+                ]}
+                onChange={(v) => setOpts({ ...opts, candidates: v })}
+              />
+            </Row>
             <Row label="Fundo">
               <Seg value={opts.remove_bg} options={[{ value: "auto", label: "Auto" }, { value: "always", label: "Remover" }, { value: "never", label: "Manter" }] as const}
                 onChange={(v) => setOpts({ ...opts, remove_bg: v })} />
             </Row>
             <div className="toggles">
               {textured && <Toggle checked={opts.faithful} onChange={(v) => setOpts({ ...opts, faithful: v })} label="Manter as cores da imagem" />}
-              {textured && <Toggle checked={opts.ai_back && imageAI} disabled={!imageAI} onChange={(v) => setOpts({ ...opts, ai_back: v })}
-                label={opts.paint === "faces" ? "Desenhar todos os lados com IA" : "Desenhar as costas com IA"} />}
+              {textured && opts.paint === "faces" && (
+                <Toggle checked={opts.sheet_paint && imageAI} disabled={!imageAI} onChange={(v) => setOpts({ ...opts, sheet_paint: v })}
+                  label="Folha única dos lados (1 chamada)" hint="Gera todos os lados numa folha só e encaixa direto na malha" />
+              )}
+              {textured && opts.paint !== "faces" && (
+                <Toggle checked={opts.ai_back && imageAI} disabled={!imageAI} onChange={(v) => setOpts({ ...opts, ai_back: v })}
+                  label="Desenhar as costas com IA" />
+              )}
+              <Toggle checked={opts.silhouette_refine} onChange={(v) => setOpts({ ...opts, silhouette_refine: v })}
+                label="Ajustar bordas à imagem" hint="Alinha o contorno da malha com a silhueta de entrada" />
               <Toggle checked={opts.batch} onChange={(v) => setOpts({ ...opts, batch: v })} label="Sem pressa" hint="Roda depois das outras criações" />
             </div>
           </Disclosure>

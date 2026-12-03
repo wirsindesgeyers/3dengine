@@ -31,6 +31,8 @@ export interface CreateJobOptions {
   target_tris: number;
   remove_bg: "auto" | "always" | "never";
   seed: number;
+  candidates?: number;
+  silhouette_refine?: boolean;
   height_m: number | null;
   flat: boolean;
   texture: boolean;
@@ -39,6 +41,7 @@ export interface CreateJobOptions {
   rig_type?: string;
   ai_rig?: boolean;
   ai_back?: boolean;
+  sheet_paint?: boolean;
   guide?: boolean;
   batch: boolean;
   style?: string;

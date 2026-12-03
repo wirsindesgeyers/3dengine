@@ -17,7 +17,13 @@ params:
   max_views     most sides painted by the AI (the bottom never is)              [6]
   dry_run       templates only, no AI calls (debugging)                         [false]
   turnaround    one extra AI call draws every side on one sheet; each side's   [false]
-                painting gets its panel as reference (sides agree with each other)
+                panel paints its straight side directly when fit >= threshold
+  sheet_paint   paint straight sides directly from the turnaround sheet when    [true]
+                the silhouette IoU reaches `sheet_min_iou` (falls back per-side)
+  sheet_min_iou minimum IoU to accept a turnaround panel without per-side call  [0.90]
+  sheet_pairs   request two 2-panel sheets (front+back, right+left) at higher   [false]
+                resolution instead of one 4-panel sheet
+  sheet_path    optional local turnaround sheet image (bypass sheet API call)   [""]
   reuse_dir     stage dir of an earlier run: its paint_<view>.png are used     [""]
                 instead of new AI calls (same mesh, e.g. to redo the atlas)
   blend         mix the paintings on oblique/curved faces by facing          [true]
@@ -74,7 +80,13 @@ def main(ctx: StageContext) -> dict:
     desc = str(p.get("description") or "").strip()[:600]
     img_cfg = None
     transfer = p.get("transfer_from")
-    if not p.get("dry_run") and not transfer:
+    sheet_path = str(p.get("sheet_path") or "").strip()
+    has_local_sheet = bool(sheet_path and os.path.exists(sheet_path))
+    sheet_paint = bool(p.get("sheet_paint", True))
+    sheet_min_iou = float(p.get("sheet_min_iou", 0.90))
+    sheet_pairs = bool(p.get("sheet_pairs", False))
+    need_ai = not p.get("dry_run") and not transfer and not p.get("reuse_dir")
+    if need_ai:
         from _sdk import ai
 
         img_cfg = ai.image_config(ai.load_settings())
@@ -85,63 +97,144 @@ def main(ctx: StageContext) -> dict:
     templates: dict[int, np.ndarray] = {}
     stats: list[dict] = []
     first = None
+    tpl_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {
+        k: template(V, F, normals, views[k], fr, k, ids[k], corner_normals=cnorm) for k in views_used
+    }
     if transfer:  # the painting of an earlier version, carried onto this (cleaned-up) mesh: no AI calls
         old = trimesh.load(transfer, force="mesh", process=False)
         tex = np.asarray(old.visual.material.baseColorTexture.convert("RGB"))
         oV, oF, oUV = np.asarray(old.vertices), np.asarray(old.faces), np.asarray(old.visual.uv)
         for k in views_used:
-            templates[k] = template(V, F, normals, views[k], fr, k, ids[k], corner_normals=cnorm)[0]
+            templates[k] = tpl_cache[k][0]
             img, have = render_texture(oV, oF, oUV, tex, views[k], fr, k)
             paintings[k] = _bleed(img, have)
             stats.append({"view": views[k].name, "share": round(views[k].share, 3), "ai": False, "transferred": True})
         ctx.log(f"pintura transferida de {os.path.basename(os.path.dirname(transfer))}")
-    # side references: one sheet with every side, so the sides agree with each other (opt-in)
+
+    # side sheet: 1 (or 2) landscape call draws every straight side consistently
     panels: dict[str, np.ndarray] = {}
     sheet_calls = 0
-    if img_cfg is not None and p.get("turnaround") and not transfer:
-        from turnaround import ORDER, PROMPT, split_sheet
+    if (has_local_sheet or (img_cfg is not None and p.get("turnaround"))) and not transfer:
+        from turnaround import ORDER, PAIR_ORDERS, PROMPT, match_panels, pair_prompt, split_sheet
 
         ctx.progress(4, label="Desenhando as laterais", step=2, total=3)
         try:
-            sheet_calls = 1
-            raw = ai.edit_image(img_cfg, refs, PROMPT + (f" The object: {desc}" if desc else ""))
-            sheet = np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"))
-            Image.fromarray(sheet).save(ctx.out("turnaround.png"))
-            got = split_sheet(sheet)
-            if got:
-                panels = dict(zip(ORDER, got))
-                ctx.log("folha de referência: 4 lados")
+            if has_local_sheet:
+                sheet = np.asarray(Image.open(sheet_path).convert("RGB"))
+                Image.fromarray(sheet).save(ctx.out("turnaround.png"))
+                got = split_sheet(sheet)
+                if got:
+                    panels = dict(zip(ORDER, got))
+                    ctx.log("folha de referência local: 4 lados")
+                else:
+                    ctx.log("folha local descartada (não veio com 4 vistas separadas)", level="warn")
+            elif sheet_pairs:
+                suffix = f" The object: {desc}" if desc else ""
+                sheet_calls += 1
+                raw1 = ai.edit_image(img_cfg, refs, pair_prompt(PAIR_ORDERS[0]) + suffix, size="1536x1024")
+                s1 = np.asarray(Image.open(io.BytesIO(raw1)).convert("RGB"))
+                Image.fromarray(s1).save(ctx.out("turnaround_fb.png"))
+                got1 = split_sheet(s1, expect=2)
+                if got1:
+                    for side, panel in zip(PAIR_ORDERS[0], got1):
+                        panels[side] = panel
+                    sheet_calls += 1
+                    raw2 = ai.edit_image(img_cfg, [*refs, raw1], pair_prompt(PAIR_ORDERS[1], has_pair1=True) + suffix, size="1536x1024")
+                    s2 = np.asarray(Image.open(io.BytesIO(raw2)).convert("RGB"))
+                    Image.fromarray(s2).save(ctx.out("turnaround_rl.png"))
+                    got2 = split_sheet(s2, expect=2)
+                    if got2:
+                        for side, panel in zip(PAIR_ORDERS[1], got2):
+                            panels[side] = panel
+                if len(panels) == 4:
+                    ctx.log("folha em pares: 4 lados (2 chamadas)")
+                else:
+                    panels.clear()
+                    ctx.log("folha em pares descartada (vistas insuficientes)", level="warn")
             else:
-                ctx.log("folha de referência descartada (não veio com 4 vistas separadas)", level="warn")
+                sheet_calls = 1
+                raw = ai.edit_image(img_cfg, refs, PROMPT + (f" The object: {desc}" if desc else ""), size="1536x1024")
+                sheet = np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"))
+                Image.fromarray(sheet).save(ctx.out("turnaround.png"))
+                got = split_sheet(sheet)
+                if got:
+                    panels = dict(zip(ORDER, got))
+                    ctx.log("folha de referência: 4 lados")
+                else:
+                    ctx.log("folha de referência descartada (não veio com 4 vistas separadas)", level="warn")
         except Exception as e:  # the painting works without it
             ctx.log(f"folha de referência falhou: {e}", level="warn")
+
+    if panels:
+        straight_sils = {
+            views[k].name: tpl_cache[k][1]
+            for k in views_used
+            if " " not in views[k].name and views[k].name in ("front", "right", "back", "left")
+        }
+        panels, panel_fixes = match_panels(panels, straight_sils)
+        for msg in panel_fixes:
+            ctx.log(msg, level="warn")
+
+    reuse_dir = str(p.get("reuse_dir") or "")
     for n, k in enumerate([] if transfer else ai_order):
         vw = views[k]
-        tpl, sil = template(V, F, normals, vw, fr, k, ids[k], corner_normals=cnorm)
+        tpl, sil = tpl_cache[k]
         templates[k] = tpl
         ctx.check_cancel()
         ctx.progress(5 + 80 * n / max(1, len(ai_order)), label="Pintando cada lado", step=2, total=3,
                      msg=f"{_pt(vw.name)} ({n + 1}/{len(ai_order)})")
-        if img_cfg is None:
+        if img_cfg is None and not reuse_dir and not has_local_sheet:
             paintings[k] = np.where(sil[..., None], tpl, 255).astype(np.uint8)
             stats.append({"view": vw.name, "share": round(vw.share, 3), "ai": False})
             continue
-        reuse = os.path.join(str(p.get("reuse_dir") or ""), _paint_name(vw.name))
-        if p.get("reuse_dir") and os.path.exists(reuse):  # a painting from an earlier run of the same mesh views
+        from turnaround import panel_for
+
+        panel = panel_for(vw.name, panels)
+        reuse = os.path.join(reuse_dir, _paint_name(vw.name)) if reuse_dir else ""
+        if reuse and os.path.exists(reuse) and (not has_local_sheet or panel is None):
             old = np.asarray(Image.open(reuse).convert("RGB"))
             if old.shape[:2] == sil.shape:
                 paintings[k] = old
                 first = old if first is None else first
                 stats.append({"view": vw.name, "share": round(vw.share, 3), "ai": True, "reused": True})
                 continue
+
+        rejected_iou = None
+        if panel is not None and sheet_paint:
+            aligned_panel, sheet_iou = _align(panel, sil)
+            if sheet_iou >= sheet_min_iou:
+                paintings[k] = aligned_panel
+                Image.fromarray(aligned_panel).save(ctx.out(_paint_name(vw.name)))
+                if first is None:
+                    first = aligned_panel
+                stats.append({"view": vw.name, "share": round(vw.share, 3), "ai": True,
+                              "from_sheet": True, "iou": round(sheet_iou, 3), "tries": 0})
+                ctx.log(f"{vw.name}: folha aplicada direto (IoU {sheet_iou:.3f})")
+                continue
+            rejected_iou = round(sheet_iou, 3)
+            ctx.log(f"{vw.name}: folha deu IoU {sheet_iou:.2f} (< {sheet_min_iou:.2f}), pintando por lado", level="warn")
+            if reuse and os.path.exists(reuse):
+                old = np.asarray(Image.open(reuse).convert("RGB"))
+                if old.shape[:2] == sil.shape:
+                    paintings[k] = old
+                    first = old if first is None else first
+                    stats.append({"view": vw.name, "share": round(vw.share, 3), "ai": True,
+                                  "reused": True, "sheet_rejected_iou": rejected_iou})
+                    continue
+
+        if img_cfg is None:
+            paintings[k] = np.where(sil[..., None], tpl, 255).astype(np.uint8)
+            entry = {"view": vw.name, "share": round(vw.share, 3), "ai": False}
+            if rejected_iou is not None:
+                entry["sheet_rejected_iou"] = rejected_iou
+            stats.append(entry)
+            continue
+
         best, best_iou, tries = None, -1.0, 0
         for attempt in range(2):
             tries += 1
-            from turnaround import panel_for
-
-            panel = panel_for(vw.name, panels)
             prompt = _prompt(vw, desc, first is not None, retry=attempt > 0, has_panel=panel is not None)
-            images = [_png(tpl)] + ([_png(panel)] if panel is not None else []) + [*refs] +                 ([_png(first)] if first is not None else [])
+            images = [_png(tpl)] + ([_png(panel)] if panel is not None else []) + [*refs] + ([_png(first)] if first is not None else [])
             raw = ai.edit_image(img_cfg, images, prompt)
             aligned, iou = _align(np.asarray(Image.open(io.BytesIO(raw)).convert("RGB")), sil)
             if iou > best_iou:
@@ -152,15 +245,18 @@ def main(ctx: StageContext) -> dict:
         Image.fromarray(best).save(ctx.out(_paint_name(vw.name)))  # kept: re-run without new AI calls
         if first is None:
             first = best
-        stats.append({"view": vw.name, "share": round(vw.share, 3), "ai": True, "iou": round(best_iou, 3), "tries": tries})
+        entry = {"view": vw.name, "share": round(vw.share, 3), "ai": True, "iou": round(best_iou, 3), "tries": tries}
+        if rejected_iou is not None:
+            entry["sheet_rejected_iou"] = rejected_iou
+        stats.append(entry)
         ctx.log(f"{vw.name}: encaixe {best_iou:.2f} em {tries} tentativa(s)")
 
     # sides nobody painted (the bottom, small leftovers): the dominant dark tone of the paintings
     base = _base_color(paintings, templates)
     for k in views_used:
         if k not in paintings:
-            tpl, sil = template(V, F, normals, views[k], fr, k, ids[k], corner_normals=cnorm)
-            templates[k] = tpl
+            templates[k] = tpl_cache[k][0]
+            sil = tpl_cache[k][1]
             paintings[k] = np.where(sil[..., None], base, 255).astype(np.uint8)
             stats.append({"view": views[k].name, "share": round(views[k].share, 3), "ai": False})
 
@@ -226,6 +322,8 @@ def main(ctx: StageContext) -> dict:
     _save_strip(templates, paintings, views, ctx.out("views.png"))
 
     lo, hi = low.bounds
+    sheet_views = sum(1 for st in stats if st.get("from_sheet"))
+    sheet_rejected = sum(1 for st in stats if "sheet_rejected_iou" in st)
     metrics = {
         "tris": int(len(F)),
         "verts": int(len(corner_v)),
@@ -234,6 +332,9 @@ def main(ctx: StageContext) -> dict:
         "views": stats,
         "ai_calls": sum(st.get("tries", 0) for st in stats) + sheet_calls,
         "turnaround": bool(panels),
+        "sheet_paint": bool(panels and sheet_paint),
+        "sheet_views": sheet_views,
+        "sheet_rejected": sheet_rejected,
         "atlas_scale": round(float(s), 3),
         "size_bytes": os.path.getsize(out),
         "dimensions_m": [round(float(v), 4) for v in (hi - lo)],
@@ -319,53 +420,18 @@ def _api_png(path: str) -> bytes:
     return buf.getvalue()
 
 
-def _align(img, sil):
-    """Fit the painting onto the template: the AI keeps the layout but may shift or rescale it a
-    little. The painted object's bounding box (non-white pixels) is mapped onto the silhouette's,
-    each axis on its own. Returns (aligned RGB [N,N,3], silhouette IoU after the fit)."""
-    import cv2
-    import numpy as np
+def _align(img, sil, nonrigid: bool = True):
+    """Fit a painting/panel onto the template silhouette with affine + smooth TPS/flow warp."""
+    from align import align_panel
 
-    N = sil.shape[0]
-    if img.shape[:2] != (N, N):
-        img = cv2.resize(img, (N, N), interpolation=cv2.INTER_AREA)
-    ink = (255 - img.min(-1)) > 28
-    ink = cv2.morphologyEx(ink.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)).astype(bool)
-    if ink.sum() < 100:
-        return img, 0.0
-
-    def box(m):
-        ys, xs = np.nonzero(m)
-        return np.percentile(xs, 0.5), np.percentile(ys, 0.5), np.percentile(xs, 99.5), np.percentile(ys, 99.5)
-
-    ax0, ay0, ax1, ay1 = box(ink)
-    bx0, by0, bx1, by1 = box(sil)
-    sx, sy = (bx1 - bx0) / max(ax1 - ax0, 1), (by1 - by0) / max(ay1 - ay0, 1)
-    M = np.array([[sx, 0, bx0 - ax0 * sx], [0, sy, by0 - ay0 * sy]], np.float32)
-    out = cv2.warpAffine(img, M, (N, N), flags=cv2.INTER_LINEAR, borderValue=(255, 255, 255))
-    moved = cv2.warpAffine(ink.astype(np.uint8), M, (N, N), flags=cv2.INTER_NEAREST).astype(bool)
-    iou = float((moved & sil).sum()) / max(1, int((moved | sil).sum()))
-    return out, iou
+    return align_panel(img, sil, nonrigid=nonrigid)
 
 
 def _bleed(img, sil, px: int = 24):
     """Outside the silhouette, repeat the nearest object color: no white lines along UV edges."""
-    import cv2
-    import numpy as np
+    from align import bleed_outside
 
-    out = img.copy()
-    have = cv2.erode(sil.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
-    out[~have] = 0
-    acc = out.astype(np.float32)
-    w = have.astype(np.float32)
-    k = np.ones((3, 3), np.float32)
-    for _ in range(px):
-        grown_c = cv2.filter2D(acc * w[..., None], -1, k)
-        grown_w = cv2.filter2D(w, -1, k)
-        new = (grown_w > 0) & (w == 0)
-        acc[new] = grown_c[new] / grown_w[new, None]
-        w[new] = 1
-    return np.clip(acc, 0, 255).astype(np.uint8)
+    return bleed_outside(img, sil, px=px)
 
 
 def _base_color(paintings, templates):

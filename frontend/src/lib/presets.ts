@@ -42,24 +42,25 @@ export interface LookFields {
   flat: boolean;
   octree_resolution: number;
   paint: Paint;
+  candidates?: number;
 }
 
 /** One choice for how the model looks: texture, retro style, weight, faceting and shape detail. */
 export const LOOKS: readonly { id: string; label: string; hint: string; set: LookFields; needsImageAI?: boolean }[] = [
   { id: "realista", label: "Realista", hint: "Textura 2K, forma detalhada",
-    set: { texture_size: 2048, texture_style: "", target_tris: 20000, flat: false, octree_resolution: 380, paint: "" } },
+    set: { texture_size: 2048, texture_style: "", target_tris: 20000, flat: false, octree_resolution: 380, paint: "", candidates: 1 } },
   { id: "jogo", label: "Jogo", hint: "Textura 1K, 10 mil triângulos",
-    set: { texture_size: 1024, texture_style: "", target_tris: 10000, flat: false, octree_resolution: 256, paint: "" } },
+    set: { texture_size: 1024, texture_style: "", target_tris: 10000, flat: false, octree_resolution: 256, paint: "", candidates: 1 } },
   { id: "psx", label: "PSX", hint: "PS1: pixelado, poucas cores",
-    set: { texture_size: 1024, texture_style: "psx", target_tris: 3000, flat: false, octree_resolution: 256, paint: "" } },
+    set: { texture_size: 1024, texture_style: "psx", target_tris: 3000, flat: false, octree_resolution: 256, paint: "", candidates: 1 } },
   { id: "lowpoly", label: "Low poly", hint: "Faces planas, detalhe na textura",
-    set: { texture_size: 1024, texture_style: "", target_tris: 3000, flat: true, octree_resolution: 256, paint: "" } },
+    set: { texture_size: 1024, texture_style: "", target_tris: 3000, flat: true, octree_resolution: 256, paint: "", candidates: 1 } },
   { id: "geometrico", label: "Geométrico", hint: "Quinas retas, cada lado pintado nítido pela IA de imagem", needsImageAI: true,
-    set: { texture_size: 1024, texture_style: "", target_tris: 2000, flat: true, octree_resolution: 256, paint: "faces" } },
+    set: { texture_size: 1024, texture_style: "", target_tris: 2000, flat: true, octree_resolution: 256, paint: "faces", candidates: 3 } },
   { id: "pixel", label: "Pixel art", hint: "Pixels grandes, cores chapadas",
-    set: { texture_size: 1024, texture_style: "pixel", target_tris: 3000, flat: false, octree_resolution: 256, paint: "" } },
+    set: { texture_size: 1024, texture_style: "pixel", target_tris: 3000, flat: false, octree_resolution: 256, paint: "", candidates: 1 } },
   { id: "forma", label: "Só a forma", hint: "Sem cor, malha densa",
-    set: { texture_size: 0, texture_style: "", target_tris: 0, flat: false, octree_resolution: 380, paint: "" } },
+    set: { texture_size: 0, texture_style: "", target_tris: 0, flat: false, octree_resolution: 380, paint: "", candidates: 1 } },
 ];
 
 /** The look these fields match (the weight may differ); "" = a mix no look makes. */

@@ -494,8 +494,8 @@ function ActionDock({ job }: { job: Job }) {
             <button className="btn accent sm" disabled={busy} onClick={() => fire("retexture", texDesc.trim() ? { description: texDesc.trim() } : {})}>
               Repintar agora
             </button>
-            <button className="btn sm" disabled={busy} onClick={() => fire("retexture", { ai_back: true })}>
-              Com costas IA
+            <button className="btn sm" disabled={busy} onClick={() => fire("retexture", job.params?.paint === "faces" ? { sheet_paint: true } : { ai_back: true })}>
+              {job.params?.paint === "faces" ? "Pintar por folha (1x)" : "Com costas IA"}
             </button>
           </div>
         </div>

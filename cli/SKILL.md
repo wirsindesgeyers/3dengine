@@ -51,11 +51,13 @@ O modelo imagem→3D local é pequeno: ele **funde ou some com partes finas** e 
    - Bolinhas/lascas flutuando → `clean_model(job_id)` (ou `box=[x0,y0,x1,y1]` da grade)
    - Textura borrada de difusão em objeto duro → recrie com `visual="geometrico"`
    - Costas/rosto/detalhes fracos em orgânicos → `retexture_model(job_id, description=..., focus_box=[...], ai_back=True)`
+   - Modelo geométrico (`visual="geometrico"`) → `sheet_paint=True` e `candidates=3` (best-of-N da forma contra falhas) já são o padrão; passe `--candidates 3..4` em peças difíceis de qualquer visual ou `sheet_paint=False` só se precisar forçar pintura lado a lado
+   - Falha de forma/geometria → `regenerate_model(job_id, mode="variation", candidates=3)` (escolhe a melhor de N sementes por consenso + silhueta + detectores)
    - Falta ou sobra parte na silhueta → `edit_model_image(job_id, instruction="english instruction")`
    - Braço puxando capa/cabelo/ombro nas poses → `rig_model(job_id, regions=[{"box":[x0,y0,x1,y1],"follow":"not_arms"}], arm_lift="low")`
    - Criatura não-humana (galinha/ave ou quadrúpede) ou acessório complexo → `rig_model(job_id, rig_type="auto"|"bird"|"quadruped", ai_rig=True)` (detecta automaticamente galinhas/aves com asas e boné/acessórios quando há Visão configurada; gera clipe `Fly` para aves)
    - Estilo retrô sem refazer malha/esqueleto → `stylize_model(job_id, preset="psx"|"pixel"|"lowres")`
-   - Orçamento de triângulos ou faces planas → `reprocess_model(job_id, target_tris=..., flat=...)`
+   - Orçamento de triângulos, faces planas ou bordas → `reprocess_model(job_id, target_tris=..., flat=..., silhouette_refine=...)` (`silhouette_refine=True` é o padrão em modelos de imagem: ajusta o contorno da malha no plano da câmera sem deformar profundidade)
    - Falha transitória → `get_model(job_id)` para ler o estágio e `retry_job(job_id)`
 6. **Exportar:**
    - `export_model(job_id, output_path, fmt="roblox"|"godot"|"fbx_lod"|"unreal"|"glb"|"stl"|...)`
@@ -75,12 +77,12 @@ Como chamar no Windows: `3de <comando>` (PowerShell/cmd), `3de.cmd <comando>` (G
 5. `3de look <id>` → salva o render em 4 vistas, a imagem base e as poses; **abra o render com `Read`** antes de entregar.
 6. Ajustes diretos (preferíveis ao `3de chat`):
    - `3de clean <id> [--box x0,y0,x1,y1] --wait`
-   - `3de retexture <id> [--description "..."] [--focus x0,y0,x1,y1] [--ai-back] --wait`
+   - `3de retexture <id> [--description "..."] [--focus x0,y0,x1,y1] [--ai-back] [--sheet-paint|--no-sheet-paint] --wait`
    - `3de edit <id> "english instruction" --wait`
    - `3de rig <id> [--rig-type auto|humanoid|bird|quadruped] [--no-ai-rig] [--arm-lift low] [--region x0,y0,x1,y1:not_arms] --wait`
    - `3de stylize <id> <psx|pixel|lowres|none> [--pixels N] [--colors N] [--dither] --wait`
-   - `3de reprocess <id> <tris> [--flat] --wait`
-   - `3de quality <id> --detail alto --wait` / `3de variation <id> --wait`
+   - `3de reprocess <id> <tris> [--flat] [--silhouette-refine|--no-silhouette-refine] --wait`
+   - `3de quality <id> --detail alto [--candidates 3] --wait` / `3de variation <id> [--candidates 3] --wait`
 7. `3de get <id> --fmt roblox --out <pasta>`
 
 ## Regras de segurança e fila

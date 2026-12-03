@@ -83,6 +83,12 @@ function Details({ job }: { job: Job }) {
         {m.dimensions_m && <Fact k="Tamanho" v={`${m.dimensions_m.map((d) => d.toFixed(2)).join(" × ")} m`} />}
         <Fact k="Tempo" v={`${Math.round(job.result!.total_s)} s`} />
         {m.texture_style ? <Fact k="Estilo" v={m.texture_style} /> : m.texture_size && <Fact k="Textura" v={`${m.texture_size} px`} />}
+        {m.shape_selection && (m.shape_selection.candidates ?? 1) > 1 && (
+          <Fact k="Forma best-of-N" v={`${m.shape_selection.candidates} candidatas (seed ${m.shape_selection.selected_seed})`} />
+        )}
+        {m.silhouette?.applied && (
+          <Fact k="Silhueta" v={`IoU ${m.silhouette.iou_before?.toFixed(3)} → ${m.silhouette.iou_after?.toFixed(3)}`} />
+        )}
         {m.bones ? <Fact k="Ossos" v={String(m.bones)} /> : m.watertight !== undefined && <Fact k="Fechado (impressão)" v={m.watertight ? "sim" : "não"} />}
       </dl>
       {m.reference?.fidelity?.score !== undefined && <Fidelity f={m.reference.fidelity} />}

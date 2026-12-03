@@ -9,7 +9,8 @@ params:
   guidance           guidance scale                                       [5.0]
   octree_resolution  volume decoding resolution                           [256]
   num_chunks         query points per decoding chunk (lower = less VRAM)  [20000]
-  seed                                                                   [1234]
+  seed               base random seed                                     [1234]
+  candidates         number of seeds to generate and rank best-of-N (1..8) [1]
 
 Why a custom loader: the stock `from_single_file` reads the whole checkpoint into RAM
 and instantiates every module in fp32 on the CPU first (~11 GB peak for 2mini). Here
@@ -76,40 +77,81 @@ def main(ctx: StageContext) -> dict:
 
     ctx.check_cancel()
     image = Image.open(p["input"]).convert("RGBA")
+    base_seed = int(p.get("seed", 1234))
+    candidates = max(1, min(8, int(p.get("candidates") or 1)))
+    seeds = [base_seed if i == 0 else ((base_seed + i * 7919) & 0x7FFFFFFF) for i in range(candidates)]
 
-    def on_step(i, _t, _out):
+    cands = []
+    t_infer = time.perf_counter()
+    for ci, seed in enumerate(seeds):
         ctx.check_cancel()
-        ctx.progress(30 + 40 * (i + 1) / steps, label="Difusão (forma)", step=2, total=4, msg=f"passo {i + 1}/{steps}")
+        label = "Difusão (forma)" if candidates == 1 else f"Difusão (forma {ci + 1}/{candidates})"
 
-    ctx.progress(30, label="Difusão (forma)", step=2, total=4)
-    t = time.perf_counter()
-    mesh = pipe(
-        image=image,
-        num_inference_steps=steps,
-        guidance_scale=float(p.get("guidance", 5.0)),
-        octree_resolution=int(p.get("octree_resolution", 256)),
-        num_chunks=int(p.get("num_chunks", 20000)),
-        generator=torch.Generator("cuda").manual_seed(int(p.get("seed", 1234))),
-        output_type="trimesh",
-        enable_pbar=False,
-        callback=on_step,
-        callback_steps=1,
-    )[0]
-    torch.cuda.synchronize()
-    infer_s = time.perf_counter() - t
+        def on_step(i, _t, _out, _ci=ci, _label=label):
+            ctx.check_cancel()
+            frac = (_ci + (i + 1) / steps) / candidates
+            ctx.progress(30 + 48 * frac, label=_label, step=2, total=4, msg=f"passo {i + 1}/{steps}")
+
+        ctx.progress(30 + 48 * ci / candidates, label=label, step=2, total=4)
+        t_one = time.perf_counter()
+        m = pipe(
+            image=image,
+            num_inference_steps=steps,
+            guidance_scale=float(p.get("guidance", 5.0)),
+            octree_resolution=int(p.get("octree_resolution", 256)),
+            num_chunks=int(p.get("num_chunks", 20000)),
+            generator=torch.Generator("cuda").manual_seed(seed),
+            output_type="trimesh",
+            enable_pbar=False,
+            callback=on_step,
+            callback_steps=1,
+        )[0]
+        torch.cuda.synchronize()
+        cands.append((seed, m, time.perf_counter() - t_one))
+    infer_s = time.perf_counter() - t_infer
+
+    selection = None
+    if candidates == 1:
+        mesh = cands[0][1]
+        selected_seed = seeds[0]
+    else:
+        from candidates import score_candidates
+
+        ctx.progress(80, label=f"Avaliando {candidates} candidatas", step=3, total=4)
+        selection = score_candidates(cands, image)
+        mesh = cands[selection["best_index"]][1]
+        selected_seed = selection["best_seed"]
 
     ctx.progress(90, label="Exportando .glb", step=4, total=4)
     out = ctx.out("mesh.glb")
     mesh.export(out)
     ctx.artifact(out, "mesh/glb", tris=int(len(mesh.faces)), verts=int(len(mesh.vertices)))
-    return {
+    res = {
         "load_s": round(load_s, 2),
         "infer_s": round(infer_s, 2),
         "tris": int(len(mesh.faces)),
         "watertight": bool(mesh.is_watertight),
+        "candidates": candidates,
+        "selected_seed": selected_seed,
         "vram_weights_mb": vram_after_load,
         "torch_peak_reserved_mb": round(torch.cuda.max_memory_reserved() / MB),
     }
+    if selection is not None:
+        best_row = selection["scores"][selection["best_index"]]
+        res["score_s"] = selection["timing_s"]["total_s"]
+        res["shape_selection"] = {
+            "candidates": candidates,
+            "selected_seed": selected_seed,
+            "best_score": best_row["score"],
+            "silhouette_iou": best_row["silhouette_iou"],
+            "consensus_chamfer": best_row["consensus_chamfer"],
+            "debris_share": best_row["debris_share"],
+            "thin_share": best_row["thin_share"],
+            "watertight": best_row["watertight"],
+            "score_s": selection["timing_s"]["total_s"],
+            "scores": selection["scores"],
+        }
+    return res
 
 
 run_stage(main)

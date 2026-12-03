@@ -12,6 +12,8 @@ params:
                (and those that are a cylinder or a sphere are fitted to one)
   symmetry     with planar: average left and right halves (mirror twins)    [false]
   drop_debris  delete small pieces floating away from the body          [true]
+  image        optional reference image path for silhouette refinement    [null]
+  silhouette_refine  fit camera and align outer silhouette contour        [false]
 
 Normalization (always): origin centered on X/Z, pivot at the base (min Y = 0),
 consistent outward normals. glTF is Y-up, 1 unit = 1 m. The applied mapping
@@ -56,6 +58,8 @@ def main(ctx: StageContext) -> dict:
 
     target = int(p.get("target_tris") or 0)
     planar_stats = None
+    silhouette_stats = None
+    want_sil = bool(p.get("silhouette_refine") and p.get("image"))
     if target and len(mesh.faces) > target:
         ctx.check_cancel()
         ctx.progress(30, label="Decimando", step=3, total=4, msg=f"{len(mesh.faces):,} → {target:,} tris")
@@ -83,10 +87,17 @@ def main(ctx: StageContext) -> dict:
             relief = 0.0 if organic else 0.025
             curves = bool(p.get("keep_curves"))  # geometric look: a clock rim stays round, not a polygon
             v, f = (mesh.vertices, mesh.faces) if len(mesh.faces) <= 30000 else decimate(mesh.vertices, mesh.faces, 30000)
-            ctx.progress(55, label="Achatando as faces planas", step=3, total=4)
+            ctx.progress(50, label="Achatando as faces planas", step=3, total=4)
             v, f = np.asarray(v, np.float64), np.asarray(f)
             if not organic:  # the shape model's waviness off, edges kept: whole sides become planes
                 v = denoise(v, f)
+            if want_sil:
+                from silhouette import refine_silhouette
+
+                ctx.progress(60, label="Ajustando contorno à imagem", step=3, total=4)
+                refined_m, silhouette_stats = refine_silhouette(trimesh.Trimesh(v, f, process=True), p["image"])
+                v, f = np.asarray(refined_m.vertices, np.float64), np.asarray(refined_m.faces, np.int64)
+                ctx.log(f"silhouette: {silhouette_stats}")
             v, planar_stats = snap_to_planes(v, f, relief=relief, keep_curves=curves and not organic)
             v, f = decimate(v, f, target)
             v, _ = snap_to_planes(np.asarray(v), np.asarray(f), relief=min(relief, 0.01),
@@ -106,6 +117,22 @@ def main(ctx: StageContext) -> dict:
         mesh = trimesh.Trimesh(v, f, process=True)
         mesh.update_faces(mesh.nondegenerate_faces())
         mesh.remove_unreferenced_vertices()
+        if want_sil and not p.get("planar", p.get("flat")) and len(mesh.faces) <= 60000:
+            from silhouette import refine_silhouette
+
+            ctx.progress(72, label="Ajustando contorno à imagem", step=3, total=4)
+            mesh, silhouette_stats = refine_silhouette(mesh, p["image"])
+            mesh.update_faces(mesh.nondegenerate_faces())
+            mesh.remove_unreferenced_vertices()
+            ctx.log(f"silhouette: {silhouette_stats}")
+    elif want_sil and len(mesh.faces) <= 60000:
+        from silhouette import refine_silhouette
+
+        ctx.progress(72, label="Ajustando contorno à imagem", step=3, total=4)
+        mesh, silhouette_stats = refine_silhouette(mesh, p["image"])
+        mesh.update_faces(mesh.nondegenerate_faces())
+        mesh.remove_unreferenced_vertices()
+        ctx.log(f"silhouette: {silhouette_stats}")
 
     ctx.progress(80, label="Normalizando e exportando", step=4, total=4)
     trimesh.repair.fix_normals(mesh)
@@ -134,6 +161,8 @@ def main(ctx: StageContext) -> dict:
     }
     if planar_stats:
         metrics["planar"] = planar_stats
+    if silhouette_stats:
+        metrics["silhouette"] = silhouette_stats
     ctx.artifact(out, "mesh/glb", **metrics)
     # input -> output mapping, so later stages (normal bake) can align the source mesh
     metrics["transform"] = {"translate": [float(v) for v in translate], "scale": scale}

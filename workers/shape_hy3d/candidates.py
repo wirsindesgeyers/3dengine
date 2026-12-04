@@ -122,6 +122,8 @@ def target_mask_from_image(image: Any, size: int = SILHOUETTE_SIZE) -> np.ndarra
         mask = arr[..., 3] > 127
     elif arr.ndim == 3:
         mask = (arr[..., :3].min(-1) < 245)
+    elif arr.dtype == bool:
+        mask = arr
     else:
         mask = arr > 127
     if not mask.any():
@@ -396,17 +398,72 @@ def _consensus_chamfer(clouds: list[np.ndarray | None], healthy: list[bool]) -> 
     return out
 
 
+def _find_best_multiview_silhouette(
+    v: np.ndarray,
+    f: np.ndarray,
+    view_masks: dict[str, np.ndarray],
+    fn: np.ndarray | None = None,
+) -> tuple[float, tuple[int, int]]:
+    """Score candidate silhouette agreement consistently across multiple user views around one rigid yaw."""
+    cardinal = {k: m for k, m in view_masks.items() if k in ("front", "right", "back", "left")}
+    if not cardinal:
+        # Only threequarter/top available: score each independently at its best camera
+        scores_and_cams = [_find_best_silhouette(v, f, m, fn=fn) for m in view_masks.values()]
+        return float(np.mean([sc for sc, _ in scores_and_cams])), scores_and_cams[0][1]
+
+    sample = next(iter(cardinal.values()))
+    size = sample.shape[0]
+    cache: dict[tuple[int, int], np.ndarray] = {}
+
+    def render(azim: int, elev: int) -> np.ndarray:
+        key = (azim % 360, max(-90, min(90, elev)))
+        if key not in cache:
+            cache[key] = _render_silhouette(v, f, key[0], key[1], size=size, fn=fn)
+        return cache[key]
+
+    offsets_cw = {"front": 0, "right": 90, "back": 180, "left": 270}
+    offsets_ccw = {"front": 0, "right": 270, "back": 180, "left": 90}
+
+    def eval_yaw(az0: int, offsets: dict[str, int]) -> float:
+        vals = [_iou(render(az0 + offsets[k], 0), m) for k, m in cardinal.items()]
+        return float(np.mean(vals))
+
+    best_score, best_az, best_off = -1.0, 0, offsets_cw
+    for az0 in range(0, 360, 15):
+        for off in (offsets_cw, offsets_ccw):
+            sc = eval_yaw(az0, off)
+            if sc > best_score:
+                best_score, best_az, best_off = sc, az0, off
+    for da in (-10, -5, 0, 5, 10):
+        sc = eval_yaw(best_az + da, best_off)
+        if sc > best_score:
+            best_score, best_az = sc, (best_az + da) % 360
+
+    per_view = [_iou(render(best_az + best_off[k], 0), m) for k, m in cardinal.items()]
+    if "top" in view_masks:
+        top_m = view_masks["top"]
+        top_r = render(best_az, 89)
+        per_view.append(max(_iou(np.rot90(top_r, k), top_m) for k in range(4)))
+    if "threequarter" in view_masks:
+        tq_sc, _ = _find_best_silhouette(v, f, view_masks["threequarter"], prior_cams=[(best_az - 35, 20), (best_az + 35, 20)], fn=fn)
+        per_view.append(tq_sc)
+
+    return float(np.mean(per_view)), (best_az, 0)
+
+
 def score_candidates(
-    candidates: list[tuple[int, Any, float]] | list[tuple[int, Any]],
+    candidates: list[tuple[int, Any, float]] | list[tuple[int, Any]] | list[tuple[int, Any, float, str | None]],
     target_image: Any = None,
     *,
+    target_views: dict[str, Any] | None = None,
     weights: dict[str, float] | None = None,
     sample_points: int = SAMPLE_POINTS,
 ) -> dict[str, Any]:
     """Score N shape candidates and pick the best one.
 
-    candidates: list of `(seed, trimesh_mesh)` or `(seed, trimesh_mesh, gen_s)`
-    Returns dict with `best_index`, `best_seed`, `scores` (JSON-safe list), `timing_s`.
+    candidates: list of `(seed, trimesh_mesh)`, `(seed, trimesh_mesh, gen_s)`, or
+      `(seed, trimesh_mesh, gen_s, model_tag)`.
+    Returns dict with `best_index`, `best_seed`, `selected_model`, `scores`, `timing_s`.
     """
     t_total0 = time.perf_counter()
     w = {**DEFAULT_WEIGHTS, **(weights or {})}
@@ -414,27 +471,41 @@ def score_candidates(
     parsed = []
     for item in candidates:
         if len(item) == 2:
-            seed, mesh = item
-            gen_s = 0.0
+            seed, mesh, gen_s, model_tag = item[0], item[1], 0.0, None
+        elif len(item) == 3:
+            seed, mesh, gen_s, model_tag = item[0], item[1], float(item[2]), None
         else:
-            seed, mesh, gen_s = item[0], item[1], float(item[2])
-        parsed.append((int(seed), mesh, gen_s))
+            seed, mesh, gen_s, model_tag = item[0], item[1], float(item[2]), item[3]
+        parsed.append((int(seed), mesh, gen_s, model_tag))
 
     target_mask = target_mask_from_image(target_image)
+    view_masks = {
+        k: m
+        for k, img in (target_views or {}).items()
+        if (m := target_mask_from_image(img)) is not None
+    }
 
     t0 = time.perf_counter()
-    decimated = [decimate_for_scoring(mesh) for _, mesh, _ in parsed]
+    decimated = [decimate_for_scoring(mesh) for _, mesh, _, _ in parsed]
     decimate_s = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    detectors = [_detect_failures(raw, dec) for (_, raw, _), dec in zip(parsed, decimated)]
+    detectors = [_detect_failures(raw, dec) for (_, raw, _, _), dec in zip(parsed, decimated)]
     detect_s = time.perf_counter() - t0
 
     t0 = time.perf_counter()
     ious: list[float | None] = [None] * len(parsed)
     cams: list[tuple[int, int] | None] = [None] * len(parsed)
     prior_cams: list[tuple[int, int]] | None = None
-    if target_mask is not None:
+    if view_masks:
+        for i, det in enumerate(detectors):
+            if not det["valid"]:
+                ious[i] = 0.0
+                continue
+            iou, cam = _find_best_multiview_silhouette(det["_v_norm"], det["_f"], view_masks, fn=det["_fn"])
+            ious[i] = iou
+            cams[i] = cam
+    elif target_mask is not None:
         for i, det in enumerate(detectors):
             if not det["valid"]:
                 ious[i] = 0.0
@@ -461,11 +532,12 @@ def score_candidates(
     consensus_s = time.perf_counter() - t0
 
     rows: list[dict[str, Any]] = []
-    for i, ((seed, _, gen_s), det) in enumerate(zip(parsed, detectors)):
+    for i, ((seed, _, gen_s, model_tag), det) in enumerate(zip(parsed, detectors)):
         if not det["valid"]:
             rows.append(
                 {
                     "seed": seed,
+                    **({"model": model_tag} if model_tag else {}),
                     "gen_s": round(gen_s, 2),
                     "valid": False,
                     "tris": det["tris"],
@@ -475,7 +547,7 @@ def score_candidates(
                     "floating_pieces": 0,
                     "thin_share": 1.0,
                     "aspect_min": 0.0,
-                    "silhouette_iou": 0.0 if target_mask is not None else None,
+                    "silhouette_iou": 0.0 if (target_mask is not None or view_masks) else None,
                     "cam": None,
                     "consensus_chamfer": None,
                     "penalty": 1e6,
@@ -504,6 +576,7 @@ def score_candidates(
         rows.append(
             {
                 "seed": seed,
+                **({"model": model_tag} if model_tag else {}),
                 "gen_s": round(gen_s, 2),
                 "valid": True,
                 "tris": det["tris"],
@@ -525,6 +598,7 @@ def score_candidates(
     return {
         "best_index": best_idx,
         "best_seed": rows[best_idx]["seed"],
+        "selected_model": rows[best_idx].get("model"),
         "scores": rows,
         "timing_s": {
             "decimate_s": round(decimate_s, 3),

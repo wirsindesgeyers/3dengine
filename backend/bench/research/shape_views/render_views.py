@@ -71,4 +71,13 @@ for name, pos in VIEWS.items():
     cam.rotation_euler = (-Vector(pos)).to_track_quat("-Z", "Y").to_euler()
     scene.render.filepath = f"{out}/{name}.png"
     bpy.ops.render.render(write_still=True)
+# held-out view: a real perspective camera from another side, closer to what product shots look like
+cam.data.type = "PERSP"
+cam.data.angle = math.radians(35)
+pos = Vector((5.5 * math.sin(math.radians(45)) * math.cos(math.radians(15)),
+              -5.5 * math.cos(math.radians(45)) * math.cos(math.radians(15)), 5.5 * math.sin(math.radians(15))))
+cam.location = pos
+cam.rotation_euler = (-pos).to_track_quat("-Z", "Y").to_euler()
+scene.render.filepath = f"{out}/persp.png"
+bpy.ops.render.render(write_still=True)
 print("VIEWS_OK")

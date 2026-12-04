@@ -10,7 +10,7 @@ params:
                 of the front body map that must follow one bone (0..1, top-left origin)
   rigid_islands loose pieces (wisps, props, hats) follow where they attach  [true]
   arm_lift      "normal" | "low": how high the test animations raise the arms
-  rig_type      "auto" | "humanoid" | "bird" | "quadruped"  ["auto"]
+  rig_type      "auto" | "humanoid" | "bird" | "quadruped" | "serpent"  ["auto"]
   ai_rig        use the configured `vision` LLM to refine rig type, joints, wings, and hats [true]
   ref_images    optional 2D reference image paths passed to Vision rigging  [[]]
   preset        model kind hint ("character"|"creature"|...)    [""]
@@ -18,7 +18,8 @@ params:
 
 By default (`rig_type="auto"`), the script analyses the 3D ground footprint, front X-Z
 silhouette, and side Y-Z profile to pick a humanoid (R15-like), bird (2 legs, horizontal
-body, wings, tail, neck/head), or quadruped (4 legs, spine, neck/head, tail) skeleton.
+body, wings, tail, neck/head), quadruped (4 legs, spine, neck/head, tail), or serpent (a long
+limbless tube: head + 14-28 body bones along its geodesic centerline) skeleton.
 """
 
 from __future__ import annotations

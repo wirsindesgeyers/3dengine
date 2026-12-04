@@ -569,3 +569,146 @@ def test_openai_compat_json_mode_fallback(monkeypatch):
     out = sdk_ai.llm_json(cfg, "sys", "usr")
     assert out == {"ok": True}
     assert len(calls) == 2 and "response_format" in calls[0] and "response_format" not in calls[1]
+
+
+def test_ollama_unload_local_models_and_schema_order(monkeypatch):
+    from _sdk import ai as sdk_ai
+
+    assert sdk_ai.ollama_native_url("http://127.0.0.1:11434/v1/") == "http://127.0.0.1:11434"
+    # Cloud providers trigger zero network probes
+    assert sdk_ai.unload_local_models({"llm": {"provider": "openai", "api_key": "sk-1"}}) == []
+
+    posts = []
+    gets = []
+
+    def fake_get(url, headers, timeout):
+        gets.append(url)
+        return {"models": [{"name": "qwen2.5vl:7b"}, {"name": "qwen2.5vl:7b"}]}
+
+    def fake_post(url, body, headers, timeout, content_type="application/json"):
+        posts.append((url, dict(body)))
+        return {"done": True}
+
+    monkeypatch.setattr(sdk_ai, "_get", fake_get)
+    monkeypatch.setattr(sdk_ai, "_post", fake_post)
+    freed = sdk_ai.unload_local_models({
+        "llm": {"provider": "openai_compat", "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5vl:7b"},
+        "vision": {"provider": "same"},
+    })
+    assert gets == ["http://127.0.0.1:11434/api/ps"]
+    assert posts == [("http://127.0.0.1:11434/api/generate", {"model": "qwen2.5vl:7b", "keep_alive": 0})]
+    assert freed == ["qwen2.5vl:7b"]
+
+    # SchemaTax mitigation: observation field ("note") must precede decision fields in PLAN_SYSTEM & prompt
+    seen_prompts = []
+
+    def fake_llm_json(cfg, system, user, images=None, timeout=120):
+        seen_prompts.append((system, user))
+        return {"note": "rosto frontal", "focus_box": [0.3, 0.1, 0.7, 0.4], "colors": "original", "strength": 1.0}
+
+    monkeypatch.setattr(sdk_ai, "llm_json", fake_llm_json)
+    plan = sdk_ai.plan_texture({"provider": "openai_compat", "model": "m"}, b"png", "foca no rosto", "character")
+    assert plan["note"] == "rosto frontal" and plan["focus_box"] == [0.3, 0.1, 0.7, 0.4]
+    sys_txt, usr_txt = seen_prompts[0]
+    assert sys_txt.index("- note:") < sys_txt.index("- focus_box:")
+    assert usr_txt.index('"note":') < usr_txt.index('"focus_box":')
+    assert usr_txt.count("foca no rosto") >= 2  # repeated once for non-reasoning local models
+
+
+def test_queue_unloads_local_vram_before_gpu_stage(tmp_path, monkeypatch):
+    import asyncio
+    from pathlib import Path
+    from app import settings as settingsmod
+    from app.core.db import JobStore
+    from app.core.events import EventBus
+    from app.core.pipeline import Pipeline, Stage
+    from app.core.queue import JobQueue
+    from app.workers.manager import Outcome, StageResult, WorkerSpec
+
+    storage = tmp_path / "storage"
+    jobs_dir = storage / "jobs"
+    jobs_dir.mkdir(parents=True)
+    settingsmod.update({"llm": {"provider": "openai_compat", "base_url": "http://127.0.0.1:11434/v1"}}, storage)
+
+    events_order = []
+
+    def fake_unload(cfg):
+        events_order.append(("unload", (cfg.get("llm") or {}).get("provider")))
+        return ["qwen2.5vl:7b"]
+
+    monkeypatch.setattr(settingsmod.ai, "unload_local_models", fake_unload)
+
+    class _FakeMgr:
+        async def run_stage(self, spec, stage_dir, params, on_event):
+            events_order.append(("stage", spec.name))
+            out = Path(stage_dir) / "out.glb"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"glTF")
+            return StageResult(
+                worker=spec.name, outcome=Outcome.OK, exit_code=0, duration_s=0.01,
+                peak_ram_mb=10, peak_commit_mb=10,
+                data={}, artifacts=[{"path": str(out), "kind": "mesh/glb"}],
+            )
+
+    store = JobStore(tmp_path / "db.sqlite")
+    pipes = {"p": Pipeline("p", "p", (Stage("shape_hy3d", "Forma 3D", lambda p, prev, hist: {}),))}
+    q = JobQueue(
+        store, _FakeMgr(), EventBus(), jobs_dir, pipelines=pipes,
+        resolve_spec=lambda n: WorkerSpec(name=n, python=Path("py"), entry=Path("e.py")),
+    )
+    job_id = "j1"
+    (jobs_dir / job_id).mkdir(parents=True)
+    (jobs_dir / job_id / "in.png").write_bytes(png_bytes(False))
+    job = q.submit(job_id, "p", {}, input_name="in.png")
+
+    asyncio.run(q._run_job(job))
+    assert events_order == [("unload", "openai_compat"), ("stage", "shape_hy3d")]
+
+
+def test_texture_render_guide_and_flow_on_oblique_camera():
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("cv2")
+    import sys
+    from pathlib import Path
+    from PIL import Image
+
+    tex_dir = str((Path(__file__).resolve().parents[2] / "workers" / "texture_hy3d"))
+    if tex_dir not in sys.path:
+        sys.path.insert(0, tex_dir)
+    import reference
+
+    H, W = 64, 64
+
+    class _FakeRender:
+        def __init__(self):
+            self.pos_idx = torch.zeros((1, 3), dtype=torch.int64)
+            self.uv_idx = torch.zeros((1, 3), dtype=torch.int64)
+            self.vtx_uv = torch.zeros((3, 2), dtype=torch.float32)
+
+        def get_pos_from_mvp(self, elev, azim, *a):
+            return (elev, azim), (elev, azim)
+
+        def raster_rasterize(self, pos_clip, pos_idx, resolution=(64, 64)):
+            Rh, Rw = resolution
+            rast = torch.zeros((1, Rh, Rw, 4), dtype=torch.float32)
+            # oblique camera shifts the visible square slightly to confirm azim/elev are used
+            dx = int(round(pos_clip[1] / 10))
+            x0, x1 = max(2, Rw // 4 + dx), min(Rw - 2, 3 * Rw // 4 + dx)
+            rast[0, Rh // 4 : 3 * Rh // 4, x0:x1, 3] = 1.0
+            return rast, pos_clip
+
+        def raster_interpolate(self, vtx_uv, rast, uv_idx):
+            _, Rh, Rw, _ = rast.shape
+            ys = torch.linspace(0.0, 1.0, Rh).view(1, Rh, 1, 1).expand(1, Rh, Rw, 1)
+            xs = torch.linspace(0.0, 1.0, Rw).view(1, 1, Rw, 1).expand(1, Rh, Rw, 1)
+            return torch.cat([xs, ys], dim=-1), None
+
+    tex = torch.zeros((H, W, 3), dtype=torch.float32)
+    tex[..., 0] = 0.2
+    tex[..., 1] = 0.6
+    tex[..., 2] = 0.9
+    guide = reference.render_guide(_FakeRender(), tex, azim=30, elev=20, R=64)
+    assert isinstance(guide, Image.Image) and guide.size == (64, 64)
+    # Corners outside silhouette must be pure white (255, 255, 255) and interior painted
+    assert guide.getpixel((0, 0)) == (255, 255, 255)
+    assert guide.getpixel((38, 32))[2] > 200

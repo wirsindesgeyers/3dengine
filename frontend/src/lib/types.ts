@@ -34,6 +34,17 @@ export interface MeshMetrics {
   /** Newer rigs: each clip with its group, whether it loops and its length (30 fps frames). */
   clips?: { name: string; group: string; loop: boolean; frames: number }[];
   bones?: number;
+  rig_type?: string;
+  rig_quality?: {
+    stretch_max?: number;
+    torn_pct?: number;
+    bleed_pct?: number;
+    worst_clip?: string;
+    ok?: boolean;
+    retried?: boolean;
+    retry_improved?: boolean;
+    retry_reason?: string;
+  };
   detected?: boolean;
   notes?: string[];
   plan?: { source?: string; note?: string; focus_box?: number[] };
@@ -41,6 +52,7 @@ export interface MeshMetrics {
     coverage?: number;
     iou?: number;
     skipped?: string;
+    camera?: { elev: number; azim: number };
     fidelity?: { silhouette: number; detail?: number; region?: "rosto" | "frente"; score?: number };
     back?: { applied?: boolean; iou?: number; coverage?: number; error?: string };
   };

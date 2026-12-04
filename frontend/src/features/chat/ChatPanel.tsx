@@ -78,6 +78,19 @@ export default function ChatPanel({ project }: { project: Project }) {
     setSending(true);
     try {
       if (m.files.length) {
+        if (m.multiViews && m.files.length > 1) {
+          const j = await createJob(
+            null,
+            createOptions(m.opts, project, m.files[0].file, {
+              description: m.text || undefined,
+              note: `${m.text ? `${m.text} · ` : ""}${m.files.length} vistas`,
+            }),
+            undefined,
+            m.files.map((x) => x.file),
+          );
+          select(j.id);
+          return true;
+        }
         if (m.multiRef && m.files.length > 1) {
           const j = await createJob(
             m.files[0].file,
@@ -89,6 +102,21 @@ export default function ChatPanel({ project }: { project: Project }) {
               focus_box: m.focus ? m.focus.map((v) => v.toFixed(4)).join(",") : null,
             }),
             m.files.slice(1, 4).map((x) => x.file),
+          );
+          select(j.id);
+          return true;
+        }
+        if (m.make34 && m.files.length === 1) {
+          const prompt = m.text || "same subject shown cleanly in a three-quarter view from slightly above (~20 degrees elevation)";
+          const j = await createJob(
+            m.files[0].file,
+            createOptions(m.opts, project, m.files[0].file, {
+              guide: true,
+              prompt,
+              description: m.text || undefined,
+              note: m.text ? `${m.text} · vista 3/4 por IA` : "vista 3/4 por IA",
+              focus_box: m.focus ? m.focus.map((v) => v.toFixed(4)).join(",") : null,
+            }),
           );
           select(j.id);
           return true;

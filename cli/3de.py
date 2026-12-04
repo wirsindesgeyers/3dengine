@@ -57,7 +57,7 @@ FORMATS = ("glb", "gltf", "obj", "fbx", "stl", "ply", "usdz", "roblox", "godot",
 TARGETS = ("roblox", "godot", "unity", "unreal", "print3d", "free")
 TEX_STYLES = ("none", "psx", "pixel", "lowres")
 KINDS = ("character", "creature", "object", "lowpoly", "roblox", "print3d")
-RIG_TYPES = ("auto", "humanoid", "bird", "quadruped")
+RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent")
 MAX_FETCH_MB = 25
 DETAIL = {"normal": 256, "medio": 320, "alto": 380}  # octree resolution of the shape model
 # one visual choice sets texture, retro style, weight, faceting and shape detail together
@@ -515,38 +515,73 @@ def local_file(src: str, save_to: str | None) -> Path:
     return f
 
 
+_VIEW_PREFIX_RX = re.compile(
+    r"^(front|frente|frontal|back|costas|tr[aá]s|traseir[ao]|rear|right|direit[ao]|"
+    r"left|esquerd[ao]|top|topo|cima|bottom|baixo|base|threequarter|34|3_4|3-4|iso)[:=](.+)$",
+    re.I,
+)
+
+
+def _split_view_spec(spec: str) -> tuple[str | None, str]:
+    m = _VIEW_PREFIX_RX.match(spec.strip())
+    return (m.group(1).lower(), m.group(2).strip()) if m else (None, spec.strip())
+
+
 def cmd_create(args) -> int:
-    """Three ways in:
+    """Four ways in:
     - reference + text (default): --ref pictures (or the positional one) + --prompt; the image AI
       redraws them as one clean front view, which becomes the 3D model;
+    - multi-view (`--view`): 2..16 photos/renders from different angles projected directly onto the 3D model;
     - direct: only a picture (or --direct): it becomes the model as it is;
     - text only: --prompt with --text-only (small local 3D models do poorly from words alone)."""
     refs = list(args.ref or [])
+    raw_views = list(args.view or [])
     direct = bool(args.source) and (args.direct or not args.prompt)
-    if args.source and not direct:
+    if args.source and not direct and not raw_views:
         refs.insert(0, args.source)
     is_geo_arg = args.visual == "geometrico"
-    if refs and not args.prompt and not is_geo_arg:
-        raise CliError("referências precisam de --prompt dizendo o que criar a partir delas")
-    if not args.source and not refs:
-        if not args.prompt:
-            raise CliError("passe --ref <imagem/url> --prompt \"o que criar\" (ou uma imagem pronta para usar direto)")
-        # geometrico generates a hard-surface reference and paints each face orthogonally
-        proj_preview = project_of(args.project)
-        is_geo = is_geo_arg or (
-            args.visual is None and (proj_preview.get("settings") or {}).get("paint") == "faces"
-        )
-        if not args.text_only and not is_geo:
-            raise CliError("sem imagem de referência o modelo sai fraco. Ache 1-3 referências e use "
-                           "--ref <arquivo|url> (repetível) com o --prompt, use --visual geometrico para objetos duros, "
-                           "ou acrescente --text-only")
-    if len(refs) > 4:
-        raise CliError("no máximo 4 referências")
+    if raw_views:
+        if len(raw_views) > 16:
+            raise CliError("no máximo 16 imagens em --view")
+        if refs or args.direct:
+            raise CliError("--view multivista não combina com --ref ou --direct")
+    else:
+        if refs and not args.prompt and not is_geo_arg:
+            raise CliError("referências precisam de --prompt dizendo o que criar a partir delas")
+        if not args.source and not refs:
+            if not args.prompt:
+                raise CliError("passe --ref <imagem/url> --prompt \"o que criar\", --view <imagem>, ou uma imagem pronta para usar direto")
+            # geometrico generates a hard-surface reference and paints each face orthogonally
+            proj_preview = project_of(args.project)
+            is_geo = is_geo_arg or (
+                args.visual is None and (proj_preview.get("settings") or {}).get("paint") == "faces"
+            )
+            if not args.text_only and not is_geo:
+                raise CliError("sem imagem de referência o modelo sai fraco. Ache 1-3 referências e use "
+                               "--ref <arquivo|url> (repetível) com o --prompt, passe --view para multivista, "
+                               "use --visual geometrico para objetos duros, ou acrescente --text-only")
+        if len(refs) > 4:
+            raise CliError("no máximo 4 referências")
     project = project_of(args.project)
     fields = create_params(project.get("settings") or {})
     fields["project_id"] = project["id"]
     files: list[tuple[str, Path]] = []
-    if direct:
+    if raw_views:
+        vlabels: list[str | None] = []
+        if args.source:
+            raw_views.insert(0, args.source)
+        for spec in raw_views:
+            lbl, path_or_url = _split_view_spec(spec)
+            f = local_file(path_or_url, args.save_to)
+            if f.suffix.lower() not in IMAGE_EXTS:
+                raise CliError(f"vista não é imagem: {f.name}")
+            files.append(("views", f))
+            vlabels.append(lbl)
+        if any(vlabels):
+            fields["view_labels"] = json.dumps(vlabels)
+        if args.prompt:
+            fields["description"] = args.prompt
+    elif direct:
         file = local_file(args.source, args.save_to)
         ext = file.suffix.lower()
         if ext not in IMAGE_EXTS | MESH_EXTS:
@@ -610,7 +645,10 @@ def cmd_create(args) -> int:
         fields.pop("texture_style", None)
         fields["ai_back"] = False
         fields.pop("sheet_paint", None)
-    how = f" · {len(files)} referência(s)" if fields.get("guide") else ""
+    how = (
+        f" · {len(files)} vista(s)" if raw_views
+        else (f" · {len(files)} referência(s)" if fields.get("guide") else "")
+    )
     fields["note"] = args.note or (f"(via 3de{how}) {args.prompt}" if args.prompt else f"(via 3de) {files[0][1].name}")
     body, ctype = multipart(fields, files)
     raw, _ = request("POST", "/api/jobs", body, ctype, timeout=300)
@@ -894,6 +932,9 @@ def main(argv: list[str] | None = None) -> int:
                         "como está; também aceita malha (glb/obj/…)")
     p.add_argument("--ref", action="append", metavar="IMAGEM|URL",
                    help="imagem de referência (repita até 4); a IA de imagem redesenha a partir delas + --prompt")
+    p.add_argument("--view", action="append", metavar="[LADO:]IMAGEM|URL",
+                   help="vista multivista do usuário (repita até 16; ex.: --view front:a.png --view right:b.png). "
+                        "Classifica ângulos, compara 2mini × 2mv e projeta os PNGs direto nas faces sem IA de imagem")
     p.add_argument("--prompt", help="o que criar (com referências: o que tirar delas e o que mudar)")
     p.add_argument("--direct", action="store_true", help="usar a imagem como está; o --prompt só descreve")
     p.add_argument("--text-only", action="store_true", help="aceitar criar só por texto, sem referência")
@@ -912,7 +953,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--height", type=float, help="altura real em metros")
     p.add_argument("--style", help="sobrescreve o estilo do projeto (só para texto)")
     p.add_argument("--save-to", help="pasta para salvar a imagem baixada de uma URL")
-    p.add_argument("--rig-type", choices=RIG_TYPES, help="tipo de esqueleto: auto, humanoid, bird (ave/galinha), quadruped")
+    p.add_argument("--rig-type", choices=RIG_TYPES, help="tipo de esqueleto: auto, humanoid, bird (ave/galinha), quadruped, serpent (cobra/minhoca, sem patas)")
     p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8; padrão 3 no geometrico, 1 nos outros)")
     tristate(p, "ai-rig", "camada de IA de visão no rigging (padrão: ligada quando configurada)")
     tristate(p, "sheet-paint", "folha única como textura no modo geometrico (padrão: ligada)")
@@ -968,7 +1009,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = add("rig", cmd_rig, "cria ou refaz esqueleto automático (humanoide, ave/galinha ou quadrúpede) e animações")
     p.add_argument("job")
-    p.add_argument("--rig-type", choices=RIG_TYPES, help="auto (detecta), humanoid, bird (ave/galinha), quadruped")
+    p.add_argument("--rig-type", choices=RIG_TYPES, help="auto (detecta), humanoid, bird (ave/galinha), quadruped, serpent (cobra/minhoca, sem patas)")
     p.add_argument("--arm-lift", choices=("normal", "low"))
     p.add_argument("--region", action="append", help="x0,y0,x1,y1:follow (ex.: 0.1,0.2,0.4,0.6:not_arms)")
     p.add_argument("--no-rigid-islands", action="store_true")

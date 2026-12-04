@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 log_py = logging.getLogger(__name__)
 
-VALID_RIG_TYPES = ("humanoid", "bird", "quadruped")
+VALID_RIG_TYPES = ("humanoid", "bird", "quadruped", "serpent")
 
 # Compact 3x5 bitmap glyphs (rows top->bottom, 3 bits per row) for crisp numpy axis labels.
 _FONT_3X5: dict[str, tuple[int, ...]] = {
@@ -73,7 +73,7 @@ Se houver imagens de referência extras depois dessas duas, use-as para entender
 
 Seu objetivo é analisar a silhueta 3D e devolver JSON ESTRITO com:
 {
-  "rig_type": "humanoid" | "bird" | "quadruped",
+  "rig_type": "humanoid" | "bird" | "quadruped" | "serpent",
   "notes": "frase curta em português explicando o que identificou",
   "joints": {
     "nome_junta": {"u": 0.50, "uy": 0.45, "v": 0.62}
@@ -88,7 +88,7 @@ Seu objetivo é analisar a silhueta 3D e devolver JSON ESTRITO com:
 }
 
 Regras importantes:
-- Escolha "bird" para galinhas, patos, pássaros, corujas ou criaturas bípedes com asas/bico e corpo horizontal; "quadruped" para animais de 4 patas; "humanoid" para bípedes sem asas (humanos, robôs, bonecos).
+- Escolha "bird" para galinhas, patos, pássaros, corujas ou criaturas bípedes com asas/bico e corpo horizontal; "quadruped" para animais de 4 patas; "humanoid" para bípedes sem asas (humanos, robôs, bonecos); "serpent" para corpos longos sem patas (cobras, minhocas, enguias, lagartas), mesmo enrolados.
 - Em `joints`, informe apenas as juntas principais que você enxerga com clareza (ex. para bird: `pelvis`, `chest`, `neck`, `head_base`, `head_top`, `tail`, `hipL`, `hipR`, `ankleL`, `ankleR`, `wing_hL`, `wing_tL`, `wing_hR`, `wing_tR`; para humanoid: `hips`, `waist`, `neck`, `head_top`, `shoulderL`, `shoulderR`, `elbowL`, `elbowR`, `handL`, `handR`, `hipL`, `hipR`, `ankleL`, `ankleR`; para quadruped: `pelvis`, `chest`, `neck`, `head_base`, `head_top`, `tail_base`, `tail_tip`). Lembre que Left(+X) está em u > 0.5 na vista FRONT e Right(-X) está em u < 0.5.
 - Para ombros humanos (`shoulderL`/`shoulderR`), coloque a junta bem encaixada na articulação esférica superior do braço (não muito baixa na axila nem muito para dentro do peito).
 - Para aves (`bird`), preencha `wing_boxes` com as caixas 3D aproximadas da asa esquerda (`L`, u>0.5) e direita (`R`, u<0.5) para que bater asas não puxe a barriga; `wing_hL`/`wing_hR` é a raiz da asa no ombro e `wing_tL`/`wing_tR` a ponta traseira/lateral da asa.

@@ -174,6 +174,57 @@ def _png_b64(img: bytes) -> tuple[str, str]:
     return mime, base64.b64encode(img).decode("ascii")
 
 
+def ollama_native_url(base_url: str) -> str:
+    """Derive Ollama's native API root from an OpenAI-compatible `base_url`."""
+    url = str(base_url or "").strip().rstrip("/")
+    if url.endswith("/v1"):
+        url = url[:-3].rstrip("/")
+    return url
+
+
+def unload_local_models(settings: dict | None = None, timeout: float = 3.0) -> list[str]:
+    """Ask any active Ollama endpoint (`openai_compat`) to drop loaded models from VRAM (`keep_alive: 0`).
+
+    Ollama defaults to keeping models pinned in VRAM for 5 minutes; releasing them before
+    running 3D GPU workers ensures `cap_vram_to_free()` sees the full available VRAM.
+    Fail-open: returns [] quietly if no local `openai_compat` role is active or server is offline/non-Ollama.
+    """
+    cfg_src = settings if settings is not None else load_settings()
+    urls: list[str] = []
+    for fn in (llm_config, vision_config, image_config):
+        c = fn(cfg_src)
+        if c and c.get("provider") == "openai_compat" and c.get("base_url"):
+            native = ollama_native_url(c["base_url"])
+            if native and native not in urls:
+                urls.append(native)
+    if not urls:
+        return []
+
+    unloaded: list[str] = []
+    for native in urls:
+        try:
+            ps = _get(f"{native}/api/ps", {}, timeout)
+        except Exception:  # noqa: BLE001 — non-Ollama server (LM Studio) or offline: ignore
+            continue
+        models = ps.get("models") if isinstance(ps, dict) else None
+        if not isinstance(models, list):
+            continue
+        seen: set[str] = set()
+        for entry in models:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or entry.get("model") or "").strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            try:
+                _post(f"{native}/api/generate", {"model": name, "keep_alive": 0}, {}, timeout)
+                unloaded.append(name)
+            except Exception:  # noqa: BLE001 — best-effort VRAM release
+                continue
+    return unloaded
+
+
 # ------------------------------------------------------------------ LLM
 def llm_text(cfg: dict, system: str, user: str, images: list[bytes] | None = None, timeout: float = 120, json_mode: bool = False) -> str:
     prov = cfg["provider"]
@@ -381,16 +432,26 @@ def _image_from_gemini(r: dict) -> bytes:
 
 
 # ------------------------------------------------------------------ prompts
-OBJECT_PROMPT_SUFFIX = (
-    "Single subject, full body, centered, straight front view facing the camera (a 3/4 view from "
-    "slightly above for flat things lying down), neutral pose, plain pure white background, soft even "
-    "studio lighting, no cast shadows, no text, no frame, entire object visible with margin around it. "
+_COMMON_SURFACE_AND_SOLIDITY = (
+    "plain pure white background, soft even studio lighting, no cast shadows, no text, no frame, "
+    "entire subject visible with margin around it. "
     # the picture becomes the texture: a glint or a reflection would be painted on as a white smear
     "Diffuse, low-gloss look: glass, chrome, metal and glossy plastic show their own color with no "
     "glare, bright specular highlights or mirrored reflections. "
     # what a small image-to-3D model cannot build: it fuses or drops thin parts and melts clutter
     "Solid, chunky, clearly readable silhouette: no thin dangling wires, cords, cables, strings or "
-    "chains, no loose hair strands, thin parts drawn with visible thickness, no tiny loose items."
+    "chains, no loose hair strands, thin parts drawn with visible thickness, no tiny loose items; "
+    "parts separated with clear white air gaps so limbs, tails, wings, or coils never touch or cross."
+)
+
+OBJECT_PROMPT_SUFFIX = (
+    "Single subject, full body, centered, straight front view facing the camera (a 3/4 view from "
+    f"slightly above for flat things lying down), neutral pose, {_COMMON_SURFACE_AND_SOLIDITY}"
+)
+
+PROP_PROMPT_SUFFIX = (
+    "Single subject, full object centered, three-quarter view from slightly above (~20 degrees "
+    f"elevation) showing front, one side and top depth, {_COMMON_SURFACE_AND_SOLIDITY}"
 )
 
 
@@ -406,32 +467,100 @@ GEOMETRIC_PROMPT_SUFFIX = (
 
 KEEP_OWN_STYLE = "keep the idea's own style"
 
+_SERPENT_RX = re.compile(
+    r"\b(cobras?|serpent[ea]?s?|snakes?|pythons?|vipers?|v[ií]boras?|jiboias?|sucuris?|najas?|"
+    r"cascav[eé]is|anacondas?|minhocas?|worms?|enguias?|eels?|lagartas?|caterpillars?)\b",
+    re.I,
+)
+_BIRD_RX = re.compile(
+    r"\b(galinhas?|frangos?|galos?|patos?|p[aá]ssaros?|aves?|corujas?|pinguins?|[áa]guias?|"
+    r"chickens?|roosters?|hens?|ducks?|birds?|owls?|penguins?|eagles?|parrots?|crows?|ravens?)\b",
+    re.I,
+)
+_QUADRUPED_RX = re.compile(
+    r"\b(quadr[uú]ped[ea]?s?|cachorros?|c[aã]es|gatos?|lobos?|cavalos?|raposas?|veados?|cervos?|"
+    r"ursos?|le[oõ]es|tigres?|dogs?|cats?|wol(?:f|ves)|horses?|fox(?:es)?|deers?|bears?|lions?|tigers?)\b",
+    re.I,
+)
 
-def image_prompt_for_3d(cfg_llm: dict | None, idea: str, style: str = "", suffix: str = OBJECT_PROMPT_SUFFIX) -> str:
+
+def body_pose_hint(idea: str = "", style: str = "", preset: str = "", rig_type: str = "") -> tuple[str, str]:
+    """Return (pose_hint, camera_rule) tailored to prevent crossed/fused parts before 3D reconstruction."""
+    rt = str(rig_type or "").strip().lower()
+    pr = str(preset or "").strip().lower()
+    text = f"{idea} {style}"
+    if rt == "serpent" or (rt in ("", "auto") and _SERPENT_RX.search(text)):
+        return (
+            "laid horizontally in a loose, wide-open S-curve on the ground with wide plain white gaps "
+            "between every bend; coils MUST NEVER touch, overlap, cross, or coil over each other; head slightly "
+            "raised cleanly separated from neck and tail",
+            "three-quarter overhead view (~35 degrees from above)",
+        )
+    if rt == "bird" or (rt in ("", "auto") and _BIRD_RX.search(text)):
+        return (
+            "standing upright on both legs spaced apart, both wings slightly spread outward with clear white "
+            "gap between each wing and torso, tail distinct and separated from legs",
+            "three-quarter front-side view (~20 degrees elevation)",
+        )
+    if rt == "quadruped" or (rt in ("", "auto") and _QUADRUPED_RX.search(text)):
+        return (
+            "standing cleanly on all four legs distinctly separated from each other, tail held away from hind "
+            "legs and body with zero overlapping silhouette",
+            "three-quarter front-side view (~18 degrees from above)",
+        )
+    if rt == "humanoid" or pr in ("character", "roblox"):
+        return (
+            "standing upright in a relaxed A-pose, arms ~30 degrees away from torso, legs apart, hair/capes/"
+            "accessories clearly separated from arms and hands",
+            "straight front view facing the camera",
+        )
+    if pr == "creature":
+        return (
+            "standing cleanly with all limbs, tails, wings, or horns clearly separated from the torso so no "
+            "parts cross or overlap",
+            "three-quarter front-side view (~20 degrees elevation)",
+        )
+    return (
+        "one compact standalone subject with protruding parts separated cleanly so nothing overlaps or melts together",
+        "three-quarter view from slightly above (~20 degrees elevation)",
+    )
+
+
+def image_prompt_for_3d(
+    cfg_llm: dict | None,
+    idea: str,
+    style: str = "",
+    suffix: str = OBJECT_PROMPT_SUFFIX,
+    *,
+    pose_rule: str = "",
+    camera_rule: str = "",
+) -> str:
     """Turn a short idea (any language) into a text-to-image prompt that suits image-to-3D."""
-    base = f"{idea.strip()}. {style.strip() + '. ' if style else ''}{suffix}"
+    pose_bit = f"Pose/layout: {pose_rule}. " if pose_rule else ""
+    cam_bit = f"Camera: {camera_rule}. " if camera_rule else ""
+    base = f"{idea.strip()}. {style.strip() + '. ' if style else ''}{cam_bit}{pose_bit}{suffix}"
     if not cfg_llm:
         return base
+    cam_line = camera_rule or "a clear front or 3/4 view from slightly above (never flat profile unless asked)"
+    pose_line = pose_rule or "neutral non-overlapping pose with limbs/parts separated by clear air gaps"
     try:
         out = llm_json(
             cfg_llm,
             "You write prompts for a text-to-image model whose output will be converted to a 3D model by a "
-            "SMALL image-to-3D model. The image must show ONE subject, whole, in a straight front view on a "
-            "plain white background, with even lighting and clear silhouette. Keep the user's intent, characters "
-            "and colors. That 3D model fails on thin and cluttered things, so adapt the subject:\n"
-            "- leave out thin hanging parts (a pendant lamp's cord or chain, cables, strings, wires): show only "
-            "the solid part, e.g. the lamp shade with a short stub;\n"
+            f"SMALL image-to-3D model. The image must show ONE subject, whole, in {cam_line}, on a "
+            "plain white background, with even lighting and clear non-overlapping silhouette. Keep the user's "
+            "intent, characters and colors. That 3D model FAILS on crossed/touching loops and thin clutter, so adapt:\n"
+            f"- enforce non-overlapping layout ({pose_line}) — parts MUST NOT touch or cross;\n"
+            "- leave out thin hanging parts (cords, chains, cables, strings, wires): keep solid parts only;\n"
             "- give thin parts real thickness (blades, handles, legs, paper, cloth, straps);\n"
-            "- a group, set or 'clutter' becomes ONE main object, or a few large items touching as one compact "
-            "piece; never many small loose items;\n"
-            "- flat things lying down (a tray, a book, a rug) are seen in 3/4 from slightly above.\n"
+            "- a group or set becomes ONE main object, never many small loose items.\n"
             "English prompt.",
             f'Idea: "{idea}"\nStyle: "{style or KEEP_OWN_STYLE}"\n'
             'Return {"prompt": "...", "title": "short title in Brazilian Portuguese (max 5 words)"}',
             timeout=60,
         )
         p = str(out.get("prompt") or "").strip()
-        return f"{p} {suffix}" if p else base
+        return f"{p}. {cam_bit}{pose_bit}{suffix}" if p else base
     except AIError:
         return base
 
@@ -441,25 +570,32 @@ PLAN_SYSTEM = (
     "Você ajuda um sistema que transforma UMA imagem em um modelo 3D texturizado. A textura vem de "
     "duas fontes: uma projeção nítida da própria imagem na frente do modelo e um gerador por IA que "
     "inventa o resto. Uma 'região de foco' recebe muito mais resolução de textura. Leia o pedido do "
-    "usuário e a imagem e decida:\n"
+    "usuário e a imagem e preencha PRIMEIRO a observação curta e depois as decisões:\n"
+    "- note: primeiro, 1 frase curta em português do Brasil observando o assunto, o tipo de arte/iluminação "
+    "e o que merece destaque.\n"
     "- focus_box: [x0, y0, x1, y1] em coordenadas normalizadas 0..1 da imagem (origem no canto superior "
     "esquerdo) da parte que o usuário quer mais fiel/nítida (ex.: o rosto). Se o pedido não fala de uma "
     "parte específica mas a imagem é um personagem/criatura, use a cabeça/rosto. Se for um objeto sem "
     "parte importante, null. A caixa deve abranger a parte inteira com pouca folga.\n"
     "- colors: 'original' para manter as cores e sombras desenhadas (desenhos, pinturas, estilo cartoon, "
     "ou quando o usuário pede fidelidade) ou 'delit' para remover a iluminação (fotos reais com luz forte).\n"
-    "- strength: 0.5 a 1.0, o quanto a imagem manda na frente do modelo (1.0 = máximo de fidelidade).\n"
-    "- note: uma frase curta em português do Brasil explicando o que você fez."
+    "- strength: 0.5 a 1.0, o quanto a imagem manda na frente do modelo (1.0 = máximo de fidelidade)."
 )
 
 
 def plan_texture(cfg_llm: dict, image: bytes, description: str, preset: str = "") -> dict:
     """LLM (vision) reads the user's description + image and returns texture-worker params."""
+    prompt = (
+        f'Pedido do usuário: "{description or "(nenhum)"}"\nTipo escolhido: "{preset or "não informado"}"\n'
+        'Responda {"note": "...", "focus_box": [x0,y0,x1,y1] ou null, "colors": "original"|"delit", "strength": número}'
+    )
+    if cfg_llm.get("provider") == "openai_compat":
+        # Non-reasoning local models attend better when short decision criteria are echoed once.
+        prompt = f'{prompt}\nResumo — Pedido: "{description or "(nenhum)"}", Tipo: "{preset or "não informado"}"; preencha "note" primeiro.'
     out = llm_json(
         cfg_llm,
         PLAN_SYSTEM,
-        f'Pedido do usuário: "{description or "(nenhum)"}"\nTipo escolhido: "{preset or "não informado"}"\n'
-        'Responda {"focus_box": [x0,y0,x1,y1] ou null, "colors": "original"|"delit", "strength": número, "note": "..."}',
+        prompt,
         images=[image],
         timeout=90,
     )

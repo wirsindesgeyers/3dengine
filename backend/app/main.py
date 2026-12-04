@@ -29,7 +29,7 @@ from .core.db import JobStore
 from .core.events import EventBus
 from .core.pipeline import PIPELINES
 from .core.queue import JobQueue
-from .jobs_api import register as register_job_routes
+from .jobs_api import live_rig_types, register as register_job_routes
 from .localonly import LocalOnlyMiddleware
 from .telemetry import GpuProbe, system_snapshot
 from .workers.manager import ManagerConfig, WorkerManager
@@ -61,6 +61,7 @@ class Harness:
             "worker": self.manager.current_worker,
             "running_job": self.queue.running_job,
             "queued": self.store.count("queued"),
+            "rig_types": list(live_rig_types()),
         }
 
 

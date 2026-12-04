@@ -10,6 +10,12 @@ import { useDismiss } from "../../ui/useDismiss";
 
 const fmtN = (n: number) => n.toLocaleString("pt-BR");
 const MAP_LABELS: Record<string, string> = { baseColor: "Cores", normal: "Relevo" };
+const RIG_TYPE_LABEL: Record<string, string> = {
+  humanoid: "Humanoide",
+  bird: "Ave",
+  quadruped: "4 patas",
+  serpent: "Sem patas",
+};
 
 /** Export button: the project's destination first, every other format in the menu. */
 export function ExportMenu({ job }: { job: Job }) {
@@ -89,7 +95,13 @@ function Details({ job }: { job: Job }) {
         {m.silhouette?.applied && (
           <Fact k="Silhueta" v={`IoU ${m.silhouette.iou_before?.toFixed(3)} → ${m.silhouette.iou_after?.toFixed(3)}`} />
         )}
-        {m.bones ? <Fact k="Ossos" v={String(m.bones)} /> : m.watertight !== undefined && <Fact k="Fechado (impressão)" v={m.watertight ? "sim" : "não"} />}
+        {m.bones ? <Fact k="Ossos" v={m.rig_type ? `${m.bones} (${RIG_TYPE_LABEL[m.rig_type] ?? m.rig_type})` : String(m.bones)} /> : m.watertight !== undefined && <Fact k="Fechado (impressão)" v={m.watertight ? "sim" : "não"} />}
+        {m.rig_quality?.stretch_max !== undefined && (
+          <Fact
+            k="Deformação máx"
+            v={`${m.rig_quality.stretch_max.toFixed(2)}× · ${m.rig_quality.torn_pct ?? 0}% rasgo${m.rig_quality.bleed_pct !== undefined ? ` · ${m.rig_quality.bleed_pct}% vaz.` : ""}`}
+          />
+        )}
       </dl>
       {m.reference?.fidelity?.score !== undefined && <Fidelity f={m.reference.fidelity} />}
       {m.reference?.back && (
@@ -101,9 +113,18 @@ function Details({ job }: { job: Job }) {
               : "O desenho das costas não encaixou no modelo; ficaram as do pintor."}
         </p>
       )}
+      {m.reference?.camera && m.reference.camera.elev === 0 && m.reference.camera.azim === 0 && !m.bones && job.params.preset !== "character" && (
+        <p className="hint">Dica: foto frontal reta (0°, 0°); imagens em 3/4 costumam dar melhor profundidade 3D.</p>
+      )}
       {m.plan?.note && <p className="note">{m.plan.note}</p>}
       {m.notes && m.notes.length > 0 && <p className="note">{m.notes.join(" · ")}</p>}
-      {m.detected === false && <p className="note warn">Não reconheci braços e pernas com segurança: usei proporções humanas.</p>}
+      {m.detected === false && (
+        <p className="note warn">
+          {m.rig_type === "serpent"
+            ? "Não reconheci um tubo contínuo com segurança: apliquei cadeia reta ao longo do eixo maior."
+            : "Não reconheci membros com segurança: usei proporções padrão do arquétipo."}
+        </p>
+      )}
       {(map || (job.result?.maps && Object.keys(job.result.maps).length > 0)) && (
         <div className="maps">
           {job.result?.maps && Object.entries(job.result.maps).map(([name, url]) => (

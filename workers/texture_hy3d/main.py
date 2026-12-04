@@ -77,7 +77,6 @@ def main(ctx: StageContext) -> dict:
     from _sdk.gpu_load import cap_vram_to_free
 
     diffusers_logging.set_verbosity_error()  # silences the per-module fp16 cast notice
-    vram_cap_mb = cap_vram_to_free()
 
     # --- 1. mesh, reference alignment, importance-weighted UV atlas ------------------------
     t = time.perf_counter()
@@ -88,7 +87,16 @@ def main(ctx: StageContext) -> dict:
 
     image = Image.open(p["image"])
     image = image.convert("RGBA") if image.mode != "RGB" else image
-    plan = plan_texture(ctx, p, image)  # description / preset -> focus box, colors
+    plan = plan_texture(ctx, p, image)  # runs LLM/vision planning before CUDA cap & allocations
+    try:
+        from _sdk import ai
+
+        freed = ai.unload_local_models()
+        if freed:
+            ctx.log(f"VRAM local liberada antes da GPU 3D: {', '.join(freed)}")
+    except Exception:  # noqa: BLE001 — fail-open
+        pass
+    vram_cap_mb = cap_vram_to_free()
     image, to_square = recenter_with_transform(image)
     ref_src = image  # full-resolution reference, projected onto the front after the multiview bake
     use_ref = bool(p.get("reference_projection", True)) and ref_src.mode == "RGBA"
@@ -370,7 +378,7 @@ def apply_reference(ctx: StageContext, render, ref_src, delit, guide, cam, cams,
     import numpy as np
 
     from reference import (align, appearance, blend, debug_overlay, fidelity, fill_gaps, front_mask, gather, hires_reference,
-                           mirror_of, project, project_focus, refine_flow, warp_affine)
+                           mirror_of, project, project_focus, refine_flow, render_guide, warp_affine)
 
     t = time.perf_counter()
     ctx.progress(80, label="Projetando a imagem original", step=4, total=TOTAL)
@@ -393,16 +401,22 @@ def apply_reference(ctx: StageContext, render, ref_src, delit, guide, cam, cams,
             ref = np.concatenate([ref, highlights[..., None]], -1)
         stats["highlights"] = round(hl_share, 4)
     R = render_size * 2  # projected in 2x2 tiles, see reference.project
-    fmask = front_mask(render, R, azim, elev)
-    view = warp_affine(ref, cam["theta"], R, fmask.device)
-    if guide is not None and elev == 0 and azim == 0:  # the multiview's guide is the straight front view
-        warped, fstats = refine_flow(view, guide, fmask)
+
+    def fit_flow(view_t, cam_guide, mask_t, cam_azim: float, cam_elev: float):
+        is_exact = cam_elev == 0 and (cam_azim % 360) in (0, 180) and cam_guide is not None
+        g = cam_guide if is_exact else render_guide(render, texture, cam_azim, cam_elev, min(512, R))
+        warped, fstats = refine_flow(view_t, g, mask_t)
+        fstats["guide"] = "multiview" if is_exact else "rendered"
         if fstats.get("flow_mean_px", 0) > MAX_FLOW_SHARE * R:
             fstats.update(iou_after=fstats["iou_before"], skipped="deformaria demais a imagem")
-        else:
-            view = warped
-        stats["flow"] = fstats
-        stats["iou"] = fstats["iou_after"]
+            return view_t, fstats
+        return warped, fstats
+
+    fmask = front_mask(render, R, azim, elev)
+    view = warp_affine(ref, cam["theta"], R, fmask.device)
+    view, fstats = fit_flow(view, guide, fmask, azim, elev)
+    stats["flow"] = fstats
+    stats["iou"] = fstats["iou_after"]
     debug_overlay(view, fmask, ctx.out("reference_align.png"))
     del fmask
     if stats["iou"] < 0.6:  # the shape does not match the picture well enough to trust a projection
@@ -416,9 +430,8 @@ def apply_reference(ctx: StageContext, render, ref_src, delit, guide, cam, cams,
         theta_b, bstats = align(back_ref, front_mask(render, 1024, back_azim, elev))
         bmask = front_mask(render, R, back_azim, elev)
         view_b = warp_affine(back_ref, theta_b, R, view.device)
-        if back_guide is not None and elev == 0 and azim == 0:  # same non-rigid fit as the front
-            view_b, bflow = refine_flow(view_b, back_guide, bmask)
-            bstats.update(flow=bflow, iou=bflow["iou_after"])
+        view_b, bflow = fit_flow(view_b, back_guide, bmask, back_azim, elev)
+        bstats.update(flow=bflow, iou=bflow["iou_after"])
         if bstats["iou"] >= 0.6:
             debug_overlay(view_b, bmask, ctx.out("back_align.png"))
             rgb_b, w_b = project(render, view_b, strength, azim=back_azim, elev=elev)

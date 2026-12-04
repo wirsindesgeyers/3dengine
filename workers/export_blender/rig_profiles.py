@@ -197,7 +197,10 @@ def remap_skeleton(bone_names: list[str], profile: str) -> dict[str, str]:
             canon = _TO_CANON_HUMANOID.get(orig.strip().lower().removeprefix("mixamorig:"))
             new_name = HUMANOID_PROFILES[profile].get(canon or "", orig)
         elif profile == "unreal":
-            new_name = CREATURE_UNREAL_MAP.get(orig, orig.lower())
+            if orig.startswith("Body") and orig[4:].isdigit():  # serpent spine: Body01 (neck) .. BodyNN (tail)
+                new_name = f"spine_{orig[4:]}"
+            else:
+                new_name = CREATURE_UNREAL_MAP.get(orig, orig.lower())
         else:
             new_name = orig
         if new_name != orig and new_name not in used:

@@ -29,6 +29,7 @@ log = logging.getLogger("harness.queue")
 PRIORITY_INTERACTIVE = 1
 PRIORITY_BATCH = 0
 MIN_FREE_DISK_GB = 1.5  # meshes, textures and Blender temp files; below this a job fails before starting
+GPU_WORKERS = ("bg_remove", "shape_hy3d", "texture_hy3d", "texture_faces")
 
 
 def default_resolve_spec(worker: str) -> WorkerSpec:
@@ -142,6 +143,19 @@ class JobQueue:
         self.bus.publish({"type": "deleted", "job_id": job_id})
         return job
 
+    def _release_local_vram(self) -> None:
+        """Unload local Ollama LLM/VLM weights before launching a CUDA 3D stage."""
+        try:
+            from .. import settings as settingsmod
+            from ..config import JOBS_DIR, STORAGE_DIR
+
+            storage_dir = STORAGE_DIR if self.jobs_dir == JOBS_DIR else self.jobs_dir.parent
+            unloaded = settingsmod.ai.unload_local_models(settingsmod.load(storage_dir))
+            if unloaded:
+                log.info("released local LLM VRAM before GPU stage: %s", ", ".join(unloaded))
+        except Exception:  # noqa: BLE001 — fail-open
+            pass
+
     def _wake_up(self) -> None:
         """submit/retry also run in the threadpool (sync routes); asyncio.Event is loop-only."""
         loop = self._loop
@@ -215,6 +229,8 @@ class JobQueue:
                     if ev.get("type") == "progress":
                         self._progress(job_id, _i, len(pipe.stages), _label, ev)
 
+                if stage.worker in GPU_WORKERS:
+                    await asyncio.to_thread(self._release_local_vram)
                 params = packs.stage_params(pack, stage.worker, stage.build(job["params"], prev, hist))
                 res = await self.manager.run_stage(spec, stage_dir, params, on_event)
                 stages_out.append(
@@ -252,6 +268,10 @@ class JobQueue:
             for s in stages_out:
                 metrics.update(s["data"] or {})
             metrics.pop("transform", None)
+            # warnings add up: the shape stage's must survive the rig stage's own notes
+            notes = [n for s in stages_out for n in (s["data"] or {}).get("notes") or []]
+            if notes:
+                metrics["notes"] = list(dict.fromkeys(notes))
             result["metrics"] = metrics
             keep = job["params"].get("seed_from", "post") in ("final", "unrigged", "unstyled")
             maps: dict = dict(src_result.get("maps") or {}) if keep else {}

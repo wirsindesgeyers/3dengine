@@ -103,6 +103,8 @@ CLI_ACTION_COMMANDS: dict[str, str] = {
 CREATE_JOB_PARAM_TO_MCP: dict[str, str] = {
     "file": "reference_images",
     "refs": "reference_images",
+    "views": "views",
+    "view_labels": "views",
     "prompt": "prompt",
     "preset": "kind",
     "focus_box": "focus_box",

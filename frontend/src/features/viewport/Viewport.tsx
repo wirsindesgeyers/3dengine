@@ -427,6 +427,13 @@ function ActionDock({ job }: { job: Job }) {
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, pop !== null, () => setPop(null));
 
+  useEffect(() => {
+    setRigType(String(job.params.rig_type ?? "auto"));
+    setTris(Number(job.params.target_tris ?? 5000) || 5000);
+    setFlat(!!job.params.flat);
+    setPop(null);
+  }, [job.id, job.params.rig_type, job.params.target_tris, job.params.flat]);
+
   const fire = async (action: string, body: Record<string, unknown> = {}) => {
     setBusy(true);
     setPop(null);
@@ -476,6 +483,7 @@ function ActionDock({ job }: { job: Job }) {
               { value: "humanoid", label: "Humanoide" },
               { value: "bird", label: "Ave" },
               { value: "quadruped", label: "4 patas" },
+              { value: "serpent", label: "Sem patas (cobra)" },
             ]}
             onChange={(v) => setRigType(v)}
           />

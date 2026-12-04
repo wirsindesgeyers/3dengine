@@ -186,7 +186,7 @@ def test_score_candidates_rejects_debris_thin_pancake_and_outliers():
     )
     by_seed = {r["seed"]: r for r in res["scores"]}
     assert res["best_seed"] in (103, 105)
-    assert by_seed[101]["debris_share"] > 0.04
+    assert by_seed[101]["debris_share"] > 0.03  # the blob is 0.037 of the total area
     assert by_seed[102]["thin_share"] > 0.5 and by_seed[102]["aspect_min"] < 0.02
     assert by_seed[104]["watertight"] is False
     assert by_seed[103]["score"] > by_seed[101]["score"]

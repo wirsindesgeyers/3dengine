@@ -82,7 +82,7 @@ Ações disponíveis (tools do estúdio):
 - reprocess: refazer contagem de triângulos / visual facetado. params: {"target_tris": 500..200000, "flat": bool, "silhouette_refine": bool}
 - quality: regenerar forma com malha mais detalhada. params: {"octree_resolution": 380, "candidates": 1..8}
 - rig: criar ou REFAZER esqueleto + animações (inclui clipe `Fly` para aves). params: {
-    "rig_type": "auto" | "humanoid" | "bird" | "quadruped",
+    "rig_type": "auto" | "humanoid" | "bird" | "quadruped" | "serpent" (cobra, minhoca, enguia: sem patas),
     "ai_rig": true (usa IA de visão para juntas, asas e bonés/acessórios),
     "regions": [{"box": [x0,y0,x1,y1] no MAPA DO CORPO, "follow": "torso"|"not_arms"|"not_legs"|"Head"|"UpperTorso"|"LowerTorso"|"Chest"|"Pelvis"|"LeftWing"|"RightWing"|...}],
     "arm_lift": "normal" | "low",
@@ -234,6 +234,7 @@ def _summary(job: dict | None, project: dict | None) -> str:
             "detectou braços e pernas": rig.get("detected"),
             "visão": rig.get("vision_rig"),
             "notas": rig.get("notes"),
+            "qualidade": rig.get("rig_quality"),
             "pedaços soltos presos ao corpo": rig.get("loose_pieces"),
             "regiões já corrigidas": p.get("regions") or [],
             "braços nas animações": rig.get("arm_lift"),
@@ -265,7 +266,7 @@ def _sanitize_step(action: str, params: dict, job: dict | None, can_image: bool,
         if region and not p["regions"]:
             p["regions"] = [{"box": region, "follow": "not_arms"}]
         rt = str(p.get("rig_type") or "").strip().lower()
-        if rt in ("auto", "humanoid", "bird", "quadruped"):
+        if rt in ("auto", "humanoid", "bird", "quadruped", "serpent"):
             p["rig_type"] = rt
         else:
             p.pop("rig_type", None)
@@ -440,6 +441,8 @@ def _plan_keywords(message: str, job: dict | None, can_image: bool, region: list
                     params["rig_type"] = "bird"
                 elif re.search(r"quadr[uú]ped|4 pata|quatro pata|cachorr|gato|lobo|caval", low):
                     params["rig_type"] = "quadruped"
+                elif re.search(r"cobra|serpente|minhoc|engui|sem patas|rasteja", low):
+                    params["rig_type"] = "serpent"
                 elif re.search(r"human|r15|pessoa|bonec", low):
                     params["rig_type"] = "humanoid"
                 if rigged(job) and "arm_lift" not in params:

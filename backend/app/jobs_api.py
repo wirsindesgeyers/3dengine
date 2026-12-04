@@ -4,6 +4,7 @@ chat edits, export). Registered on the app by create_app()."""
 from __future__ import annotations
 
 import io
+import json
 import random
 import re
 import shutil
@@ -22,7 +23,23 @@ from .core.pipeline import choose_pipeline, image_has_transparency
 from .core.queue import PRIORITY_BATCH, PRIORITY_INTERACTIVE, new_job_id
 
 PRESETS = ("", "character", "creature", "object", "lowpoly", "roblox", "print3d")
-RIG_TYPES = ("auto", "humanoid", "bird", "quadruped")
+RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent")
+
+
+def live_rig_types() -> tuple[str, ...]:
+    """Rig types accepted now: starts from `RIG_TYPES` and merges any archetypes added to
+    `workers/rig_blender/vision_rig.py` without forcing an app restart."""
+    vr = WORKERS_DIR / "rig_blender" / "vision_rig.py"
+    try:
+        m = re.search(r"VALID_RIG_TYPES\s*=\s*\(([^)]+)\)", vr.read_text(encoding="utf-8"))
+        if m:
+            found = tuple(re.findall(r"""['"]([a-z0-9_]+)['"]""", m.group(1)))
+            extra = tuple(t for t in found if t not in RIG_TYPES)
+            if extra:
+                return (*RIG_TYPES, *extra)
+    except OSError:
+        pass
+    return RIG_TYPES
 EXPORT_FORMATS = {  # fmt -> (extension of the download, needs a zip)
     "glb": (".glb", False),
     "gltf": (".zip", True),
@@ -121,10 +138,11 @@ def register(app: FastAPI, h) -> None:  # h: Harness
     INHERIT = ("flat", "seed", "candidates", "silhouette_refine", "texture_size", "preset", "description", "prompt",
                "source_name", "target_tris", "height_m", "octree_resolution", "focus_box", "reference_strength",
                "reference_colors", "delight", "remove_bg", "style", "ai_back", "sheet_paint", "regions", "arm_lift",
-               "rig_type", "ai_rig", "texture_style", "paint", "refs")
+               "rig_type", "ai_rig", "texture_style", "paint", "refs", "views", "view_labels")
 
     def painted_by_faces(src: dict) -> bool:
-        return (src.get("params") or {}).get("paint") == "faces" and is_textured(src)
+        sp = src.get("params") or {}
+        return (sp.get("paint") == "faces" or bool(sp.get("views"))) and is_textured(src)
 
     def need_image_ai() -> None:
         if not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
@@ -171,9 +189,10 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             # fixes add up: the regions of earlier rigs stay, new ones go after them
             regions = chatmod.clean_regions((src.get("params") or {}).get("regions")) + chatmod.clean_regions(p.get("regions"))
             arm_lift = p.get("arm_lift") if p.get("arm_lift") in ("normal", "low") else (src.get("params") or {}).get("arm_lift")
-            rig_type = p.get("rig_type") if p.get("rig_type") in RIG_TYPES else (src.get("params") or {}).get("rig_type", "auto")
-            if p.get("rig_type") and p["rig_type"] not in RIG_TYPES:
-                raise HTTPException(422, f"rig_type deve ser um de {', '.join(RIG_TYPES)}")
+            rig_types = live_rig_types()
+            rig_type = p.get("rig_type") if p.get("rig_type") in rig_types else (src.get("params") or {}).get("rig_type", "auto")
+            if p.get("rig_type") and p["rig_type"] not in rig_types:
+                raise HTTPException(422, f"rig_type deve ser um de {', '.join(rig_types)}")
             ai_rig = p.get("ai_rig", (src.get("params") or {}).get("ai_rig", True)) is not False
             extra = {"animations": p.get("animations", True), "regions": regions[-12:] or None,
                      "arm_lift": arm_lift, "rig_type": rig_type, "ai_rig": ai_rig,
@@ -197,7 +216,9 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             # a new description decides the focus again instead of the old box
             drop = ("focus_box",) if p.get("description") and not p.get("focus_box") else ()
             if painted_by_faces(src):
-                need_image_ai()
+                sp = src.get("params") or {}
+                if not sp.get("views"):
+                    need_image_ai()
                 return submit_derived(
                     src,
                     "faces_existing" + rig,
@@ -213,14 +234,16 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 )
             return submit_derived(src, "texture_existing" + rig, "textura", extra, image=img, seed_from="post", drop=drop)
         if action in ("variation", "quality"):
-            if img is None:
-                raise HTTPException(422, "este modelo não veio de uma imagem")
-            alpha = image_has_transparency(img)
             sp = src.get("params") or {}
-            if painted_by_faces(src):
+            has_views = bool(sp.get("views"))
+            if img is None and not has_views:
+                raise HTTPException(422, "este modelo não veio de uma imagem")
+            alpha = image_has_transparency(img) if img is not None else True
+            if painted_by_faces(src) and not has_views:
                 need_image_ai()
-            pipe = choose_pipeline(img.name, alpha, sp.get("remove_bg", "auto"), texture=is_textured(src), rig=bool(rig),
-                                   paint=sp.get("paint") or "")
+            pipe = choose_pipeline(img.name if img is not None else None, alpha, sp.get("remove_bg", "auto"),
+                                   texture=is_textured(src), rig=bool(rig), paint=sp.get("paint") or "",
+                                   has_views=has_views)
             octree = p.get("octree_resolution") or 380
             if action == "quality" and octree not in (256, 320, 380):
                 raise HTTPException(422, "octree_resolution deve ser 256, 320 ou 380")
@@ -344,16 +367,20 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         guide: bool = Form(False),
         paint: str = Form(""),
         refs: list[UploadFile] | None = File(None),
+        views: list[UploadFile] | None = File(None),
+        view_labels: str | None = Form(None),
     ) -> dict:
         """guide=true: `file` (and up to 3 more `refs`) are reference pictures; the image AI draws
-        a clean front view from them and `prompt`, and that picture becomes the 3D model."""
+        a clean front view from them and `prompt`, and that picture becomes the 3D model.
+        views: multiple user pictures from different angles of the same object (classified and projected directly)."""
         prompt = (prompt or "").strip()
         refs = [r for r in (refs or []) if r is not None and r.filename]
+        views_up = [v for v in (views or []) if v is not None and v.filename]
         if project_id and h.store.get_project(project_id) is None:
             raise HTTPException(404, "projeto não encontrado")
         has_file = file is not None and bool(file.filename)
-        if not has_file and not prompt:
-            raise HTTPException(422, "envie uma imagem/malha ou descreva o que quer criar")
+        if not has_file and not prompt and not views_up:
+            raise HTTPException(422, "envie uma imagem/malha, vistas multivista ou descreva o que quer criar")
         name = Path(file.filename or "").name if has_file else ""
         ext = Path(name).suffix.lower()
         if has_file and ext not in IMAGE_EXTS | MESH_EXTS:
@@ -370,6 +397,29 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             raise HTTPException(422, "height_m fora da faixa 0.01–1000")
         if texture_size not in (1024, 2048):
             raise HTTPException(422, "texture_size deve ser 1024 ou 2048")
+        if views_up:
+            if len(views_up) > 16:
+                raise HTTPException(422, "no máximo 16 imagens em views")
+            if guide or refs:
+                raise HTTPException(422, "vistas multivista (views) não combinam com referências/guide")
+            if has_file and ext in MESH_EXTS:
+                raise HTTPException(422, "vistas multivista usam imagens, não malha")
+            for v in views_up:
+                if Path(v.filename or "").suffix.lower() not in IMAGE_EXTS:
+                    raise HTTPException(415, f"vista não é imagem: {v.filename}")
+        parsed_labels: list[str | None] = []
+        if view_labels and view_labels.strip():
+            raw_lbl = view_labels.strip()
+            if raw_lbl.startswith("["):
+                try:
+                    loaded = json.loads(raw_lbl)
+                except ValueError as e:
+                    raise HTTPException(422, f"view_labels inválido: {e}") from None
+                if not isinstance(loaded, list):
+                    raise HTTPException(422, "view_labels JSON deve ser uma lista")
+                parsed_labels = [str(x).strip() or None if x is not None else None for x in loaded]
+            else:
+                parsed_labels = [x.strip() or None for x in raw_lbl.split(",")]
         if guide and paint != "faces":
             if not has_file or ext not in IMAGE_EXTS:
                 raise HTTPException(422, "o modo referência + texto precisa de uma imagem de referência")
@@ -379,7 +429,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 raise HTTPException(422, "o modo referência + texto usa o gerador de imagem: configure um em Ajustes")
         if paint not in ("", "faces"):
             raise HTTPException(422, "paint deve ser vazio ou faces")
-        if paint == "faces":
+        if paint == "faces" and not views_up:
             if has_file and ext in MESH_EXTS:
                 raise HTTPException(422, "o visual geométrico pinta a partir de uma imagem: envie uma imagem, não uma malha")
             if not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
@@ -396,14 +446,14 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             raise HTTPException(422, "textura precisa de uma imagem de referência (envie uma imagem, não uma malha)")
         if preset not in PRESETS:
             raise HTTPException(422, f"preset deve ser um de {', '.join(p for p in PRESETS if p)}")
-        if rig_type not in RIG_TYPES:
-            raise HTTPException(422, f"rig_type deve ser um de {', '.join(RIG_TYPES)}")
+        if rig_type not in live_rig_types():
+            raise HTTPException(422, f"rig_type deve ser um de {', '.join(live_rig_types())}")
         if reference_strength is not None and not (0 <= reference_strength <= 1):
             raise HTTPException(422, "reference_strength deve estar entre 0 e 1")
         if reference_colors not in (None, "", "original", "delit"):
             raise HTTPException(422, "reference_colors deve ser original ou delit")
         box = parse_box(focus_box)
-        if not has_file and not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
+        if not has_file and not views_up and not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
             raise HTTPException(422, "para criar a partir de texto, configure um gerador de imagem (OpenAI ou Gemini) em Ajustes")
 
         job_id = new_job_id()
@@ -422,20 +472,32 @@ def register(app: FastAPI, h) -> None:  # h: Harness
 
         input_name = None
         ref_paths: list[str] = []
+        view_entries: list[dict] = []
         if has_file:
             input_name = f"input{ext}"
             await save(file, jdir / input_name)
             if guide:
                 ref_paths.append(str(jdir / input_name))
+            elif views_up:
+                view_entries.append({"path": str(jdir / input_name), "name": name, "label": None})
         for k, r in enumerate(refs, 1):
             dest = jdir / f"ref{k}{Path(r.filename or '').suffix.lower()}"
             await save(r, dest)
             ref_paths.append(str(dest))
+        for k, v in enumerate(views_up, 1):
+            orig = Path(v.filename or f"view_{k}.png").name
+            vext = Path(orig).suffix.lower()
+            dest = jdir / f"view_{k:02d}{vext}"
+            await save(v, dest)
+            if input_name is None:
+                input_name = dest.name
+            lbl = parsed_labels[k - 1] if k - 1 < len(parsed_labels) else None
+            view_entries.append({"path": str(dest), "name": orig, **({"label": lbl} if lbl else {})})
         try:
             has_alpha = has_file and ext in IMAGE_EXTS and image_has_transparency(jdir / input_name)
             tex_style = chatmod.clean_style(texture_style) if texture else None
             pipeline = styled(choose_pipeline(name or None, has_alpha, remove_bg, texture=texture, rig=rig, style=bool(tex_style),
-                                              guided=guide, paint=paint, geo_image=True))
+                                              guided=guide, paint=paint, geo_image=True, has_views=bool(view_entries)))
         except Exception as e:
             shutil.rmtree(jdir, ignore_errors=True)
             raise HTTPException(422, f"não consegui ler o arquivo: {e}") from e
@@ -464,6 +526,12 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         if guide:
             params["refs"] = ref_paths
             params["description"] = params.get("description") or prompt[:2000]
+        if view_entries:
+            params["views"] = view_entries
+            if parsed_labels:
+                params["view_labels"] = parsed_labels
+            if not params.get("description") and prompt:
+                params["description"] = prompt[:2000]
         if paint:
             params["paint"] = paint
             if paint == "faces":
@@ -481,7 +549,11 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         if reference_colors:
             params["reference_colors"] = reference_colors
         params = {k: v for k, v in params.items() if v is not None or k == "height_m"}
-        default_title = prompt[:60] if (guide and prompt) or not name else Path(name).stem
+        default_title = (
+            prompt[:60]
+            if (guide and prompt) or (not name and not view_entries)
+            else Path(name or view_entries[0]["name"]).stem
+        )
         job = q.submit(
             job_id,
             pipeline,

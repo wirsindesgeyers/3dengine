@@ -376,6 +376,9 @@ export default function SettingsModal() {
                                 </button>
                               )}
                             </div>
+                            <p className="hint" style={{ width: "100%", marginTop: 4 }}>
+                              Ollama: a VRAM do LLM é liberada automaticamente antes da GPU 3D. Para histórico maior que 4k tokens sem cortes, defina <code>OLLAMA_CONTEXT_LENGTH=8192</code>.
+                            </p>
                           </div>
                         )}
 

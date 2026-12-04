@@ -159,4 +159,11 @@ def match_panels(panels: dict[str, np.ndarray], sils: dict[str, np.ndarray],
             if iou_flip - iou_orig > bias:
                 out[side] = np.ascontiguousarray(out[side][:, ::-1])
                 fixes.append(f"painel {side} espelhado na folha: corrigido")
+    if "top" in out and "top" in sils:
+        m = foreground_mask(out["top"])
+        scores_top = [(rot, quick_affine_iou(np.rot90(m, rot), sils["top"])) for rot in range(4)]
+        best_rot, best_iou = max(scores_top, key=lambda x: x[1])
+        if best_rot != 0 and best_iou - scores_top[0][1] > bias:
+            out["top"] = np.ascontiguousarray(np.rot90(out["top"], best_rot))
+            fixes.append(f"painel top rotacionado {best_rot * 90}°: corrigido")
     return out, fixes

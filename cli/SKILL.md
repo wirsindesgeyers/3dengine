@@ -41,6 +41,7 @@ O modelo imagem→3D local é pequeno: ele **funde ou some com partes finas** e 
    - Use imagens do usuário ou busque candidatas na web e chame `fetch_reference_image(url)` para baixar e **enxergar** cada uma inline antes de escolher 1–3 boas (assunto inteiro, frente/3-4, sem cortes).
 3. **Criar:**
    - `create_model(prompt=..., reference_images=[...], visual=..., project=..., rig=..., wait=True)`
+   - Quando o usuário mandar várias fotos/PNGs do **mesmo** objeto de vários ângulos ("fique igual a estes PNGs"): passe `views=[...]` (2 a 16 caminhos/URLs ou `{"front": ..., "right": ..., "back": ..., "left": ..., "top": ...}`), de preferência com `visual="lowpoly"` ou `"geometrico"`. Zero chamadas de IA de imagem: classifica os ângulos, compara `2mini` × `2mv` por silhueta e projeta os PNGs direto nas faces.
    - Se `wait_timeout_s` estourar em criações pesadas, a ferramenta retorna `still_running: true` sem erro: basta chamar `wait_job(job_id)` de novo.
 4. **Inspecionar (obrigatório antes de entregar):**
    - `create_model(wait=True)`, `wait_job` e `inspect_model` já devolvem as imagens inline:
@@ -56,6 +57,7 @@ O modelo imagem→3D local é pequeno: ele **funde ou some com partes finas** e 
    - Falta ou sobra parte na silhueta → `edit_model_image(job_id, instruction="english instruction")`
    - Braço puxando capa/cabelo/ombro nas poses → `rig_model(job_id, regions=[{"box":[x0,y0,x1,y1],"follow":"not_arms"}], arm_lift="low")`
    - Criatura não-humana (galinha/ave ou quadrúpede) ou acessório complexo → `rig_model(job_id, rig_type="auto"|"bird"|"quadruped", ai_rig=True)` (detecta automaticamente galinhas/aves com asas e boné/acessórios quando há Visão configurada; gera clipe `Fly` para aves)
+   - Corpo sem patas (cobra, minhoca, enguia) → `rig_model(job_id, rig_type="serpent")` (o `auto` também detecta). Gere a cobra **esticada em S, vista de cima em 3/4**, não enrolada: voltas encostadas viram uma malha só e esticá-las no rastejar estica a pele
    - Estilo retrô sem refazer malha/esqueleto → `stylize_model(job_id, preset="psx"|"pixel"|"lowres")`
    - Orçamento de triângulos, faces planas ou bordas → `reprocess_model(job_id, target_tris=..., flat=..., silhouette_refine=...)` (`silhouette_refine=True` é o padrão em modelos de imagem: ajusta o contorno da malha no plano da câmera sem deformar profundidade)
    - Falha transitória → `get_model(job_id)` para ler o estágio e `retry_job(job_id)`
@@ -74,12 +76,13 @@ Como chamar no Windows: `3de <comando>` (PowerShell/cmd), `3de.cmd <comando>` (G
 4. `3de create --ref img1.png --prompt "..." -p <proj> --visual jogo --wait`
    - Para objeto duro: `3de create --visual geometrico --prompt "..." -p <proj> --wait` (não precisa `--text-only`).
    - Para imagem já recortada / malha `.glb`: `3de create arquivo.png --direct -p <proj> --wait`.
+   - Para várias vistas do mesmo objeto (ex. pasta com vários PNGs): `3de create --view img1.png --view img2.png ... --visual lowpoly -p <proj> --wait` (ou `--view front:f.png --view right:r.png ...`).
 5. `3de look <id>` → salva o render em 4 vistas, a imagem base e as poses; **abra o render com `Read`** antes de entregar.
 6. Ajustes diretos (preferíveis ao `3de chat`):
    - `3de clean <id> [--box x0,y0,x1,y1] --wait`
    - `3de retexture <id> [--description "..."] [--focus x0,y0,x1,y1] [--ai-back] [--sheet-paint|--no-sheet-paint] --wait`
    - `3de edit <id> "english instruction" --wait`
-   - `3de rig <id> [--rig-type auto|humanoid|bird|quadruped] [--no-ai-rig] [--arm-lift low] [--region x0,y0,x1,y1:not_arms] --wait`
+   - `3de rig <id> [--rig-type auto|humanoid|bird|quadruped|serpent] [--no-ai-rig] [--arm-lift low] [--region x0,y0,x1,y1:not_arms] --wait`
    - `3de stylize <id> <psx|pixel|lowres|none> [--pixels N] [--colors N] [--dither] --wait`
    - `3de reprocess <id> <tris> [--flat] [--silhouette-refine|--no-silhouette-refine] --wait`
    - `3de quality <id> --detail alto [--candidates 3] --wait` / `3de variation <id> [--candidates 3] --wait`

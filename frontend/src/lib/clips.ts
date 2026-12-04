@@ -7,6 +7,8 @@ export const CLIP_LABEL: Record<string, string> = {
   Idle: "Parado",
   Walk: "Andando",
   Run: "Correndo",
+  Sidewinding: "Rastejo lateral",
+  Concertina: "Sanfona (concertina)",
   Fly: "Voando",
   Jump: "Pulando",
   Crouch: "Agachando",
@@ -33,7 +35,7 @@ export const GROUPS: { id: ClipGroup; label: string; hint?: string }[] = [
 
 /** Older rigs only list the names; their group comes from here. */
 const GROUP_OF: Record<string, ClipGroup> = {
-  Idle: "move", Walk: "move", Run: "move", Fly: "move", Jump: "move", Crouch: "move",
+  Idle: "move", Walk: "move", Run: "move", Sidewinding: "move", Concertina: "move", Fly: "move", Jump: "move", Crouch: "move",
   Attack: "action", Kick: "action", Hit: "action", Fall: "action", RangeOfMotion: "test",
 };
 const ONE_SHOT = new Set(["Fall"]);

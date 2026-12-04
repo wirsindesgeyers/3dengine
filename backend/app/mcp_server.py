@@ -60,7 +60,7 @@ KindName = Literal["character", "creature", "object", "lowpoly", "roblox", "prin
 DetailName = Literal["normal", "medio", "alto"]
 TextureStyleName = Literal["none", "psx", "pixel", "lowres"]
 RemoveBgMode = Literal["auto", "always", "never"]
-RigTypeName = Literal["auto", "humanoid", "bird", "quadruped"]
+RigTypeName = Literal["auto", "humanoid", "bird", "quadruped", "serpent"]
 ExportFormatName = Literal["glb", "roblox", "godot", "fbx_lod", "unreal", "fbx", "obj", "gltf", "stl", "ply", "usdz"]
 
 SERVER_INSTRUCTIONS = """3dengine is a local GPU-powered 3D asset studio (Hunyuan3D-2 + Blender + optional Image AI).
@@ -115,6 +115,19 @@ FOLLOW THIS WORKFLOW FOR HIGH-QUALITY, GAME-READY 3D ASSETS:
    - If `create_model` or `wait_job` returns `still_running: true`, simply call `wait_job(job_id)` again.
    - If a job fails transiently, call `get_model(job_id)` to read the exact stage error, then `retry_job(job_id)`.
 7. EXPORT: Call `export_model(job_id, output_path, fmt=...)` (`roblox`, `godot`, `fbx_lod`, `glb`, `stl`, etc.) once verified."""
+
+
+_VIEW_PREFIX_RX = re.compile(
+    r"^(front|frente|frontal|back|costas|tr[aá]s|traseir[ao]|rear|right|direit[ao]|"
+    r"left|esquerd[ao]|top|topo|cima|bottom|baixo|base|threequarter|34|3_4|3-4|iso)[:=](.+)$",
+    re.I,
+)
+
+
+def _split_view_spec(spec: str) -> tuple[str | None, str]:
+    """Split optional `side:path` prefix without mistaking Windows drive letters (`C:\\...`) for a label."""
+    m = _VIEW_PREFIX_RX.match(spec.strip())
+    return (m.group(1).lower(), m.group(2).strip()) if m else (None, spec.strip())
 
 
 def _safe_name(name: str) -> str:
@@ -217,6 +230,8 @@ def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
         out["shape_selection"] = {
             "candidates": sel.get("candidates"),
             "selected_seed": sel.get("selected_seed"),
+            "selected_model": sel.get("selected_model"),
+            "models_tested": sel.get("models_tested"),
             "best_score": sel.get("best_score"),
             "silhouette_iou": sel.get("silhouette_iou"),
             "consensus_chamfer": sel.get("consensus_chamfer"),
@@ -224,6 +239,8 @@ def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
             "thin_share": sel.get("thin_share"),
             "watertight": sel.get("watertight"),
         }
+    if metrics.get("user_views"):
+        out["user_views"] = metrics["user_views"]
     if isinstance(metrics.get("silhouette"), dict):
         sil = metrics["silhouette"]
         out["silhouette_refine"] = {
@@ -236,6 +253,10 @@ def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
         }
     if res.get("fidelity") is not None:
         out["fidelity"] = res["fidelity"]
+    if metrics.get("rig_type"):
+        out["rig_type"] = metrics["rig_type"]
+    if isinstance(metrics.get("rig_quality"), dict):
+        out["rig_quality"] = metrics["rig_quality"]
     if res.get("model_url"):
         out["model_url"] = res["model_url"]
     if status == "done":
@@ -985,6 +1006,7 @@ def create_mcp_server(
     async def create_model(
         prompt: Annotated[str | None, Field(description="Clear description of the single object/character to create, and how to use the reference_images.")] = None,
         reference_images: Annotated[list[str] | None, Field(description="Up to 4 local image paths or http(s) image URLs (strongly recommended for non-geometric models). In `direct=True`, pass 1 local image or mesh (.glb/.obj/.stl/.fbx).")] = None,
+        views: Annotated[list[str] | dict[str, str] | None, Field(description="Multi-view mode (2-16 photos/renders of the same object from different angles, or a dict mapping `front`/`right`/`back`/`left`/`top`/`threequarter` to paths/URLs, or `'front:path'` items). Uses user PNGs directly for shape (2mini vs 2mv) and face textures with zero image-AI calls.")] = None,
         visual: Annotated[VisualName | None, Field(description="Preset controlling mesh + texture pipeline: `geometrico` (HARD-SURFACE: flat planes + crisp per-face AI painting, NO diffusion blur), `jogo` (10k tris, 1K), `realista` (20k tris, 2K), `psx`, `lowpoly`, `pixel`, `forma` (untextured).")] = None,
         project: Annotated[str | None, Field(description="Project ID or unique partial name (defaults to the most recently used project).")] = None,
         title: Annotated[str | None, Field(description="Short display name for the model in the library.")] = None,
@@ -992,7 +1014,7 @@ def create_mcp_server(
         text_only: Annotated[bool, Field(description="Explicitly allow text-only creation without reference images (not required when `visual='geometrico'`).")] = False,
         kind: Annotated[KindName | None, Field(description="Model category: character | creature | object | lowpoly | roblox | print3d. Use 'character' or 'creature' with `rig=True`.")] = None,
         rig: Annotated[bool | None, Field(description="Generate an automatic skeleton + animations (humanoid R15, bird/chicken, or quadruped).")] = None,
-        rig_type: Annotated[RigTypeName | None, Field(description="Skeleton archetype when `rig=True`: auto (detects humanoid/bird/quadruped), humanoid, bird, or quadruped.")] = None,
+        rig_type: Annotated[RigTypeName | None, Field(description="Skeleton archetype when `rig=True`: auto (detects humanoid/bird/quadruped/serpent), humanoid, bird, quadruped, or serpent (limbless: snakes, worms, eels).")] = None,
         ai_rig: Annotated[bool | None, Field(description="Use the configured Vision AI layer when `rig=True` to refine skeleton type, joints, wings, and accessories (default True).")] = None,
         detail: Annotated[DetailName | None, Field(description="3D shape octree resolution: normal (256, fast), medio (320), alto (380, fine details).")] = None,
         target_tris: Annotated[int | None, Field(ge=0, le=500000, description="Triangle count override (0 = keep dense mesh).")] = None,
@@ -1022,7 +1044,18 @@ def create_mcp_server(
         - One standalone object per call; omit thin dangling wires/cables/chains.
         """
         refs = list(reference_images or [])
+        view_items: list[tuple[str | None, str]] = []
+        if isinstance(views, dict):
+            view_items = [(str(k).strip() or None, str(v).strip()) for k, v in views.items() if v]
+        elif isinstance(views, list):
+            view_items = [_split_view_spec(str(v)) for v in views if v]
+
         prompt_clean = (prompt or "").strip()
+        if view_items:
+            if len(view_items) > 16:
+                raise ToolError("At most 16 images are allowed in `views`.")
+            if refs or direct:
+                raise ToolError("`views` multi-view mode cannot be combined with `reference_images` or `direct=True`.")
         if len(refs) > 4:
             raise ToolError("At most 4 reference_images are allowed.")
 
@@ -1044,24 +1077,49 @@ def create_mcp_server(
             )
 
         is_geo = (fields.get("paint") == "faces")
-        if direct:
+        if view_items:
+            pass
+        elif direct:
             if len(refs) != 1:
                 raise ToolError("`direct=True` requires exactly 1 local image/mesh path or URL in `reference_images`.")
         elif refs and not prompt_clean and not is_geo:
             raise ToolError("`reference_images` require a `prompt` explaining what to create and combine from them.")
         elif not refs:
             if not prompt_clean:
-                raise ToolError("Provide `prompt` (ideally with `reference_images`) or set `direct=True` with an image/mesh.")
+                raise ToolError("Provide `prompt` (ideally with `reference_images`), pass `views`, or set `direct=True` with an image/mesh.")
             if not text_only and not is_geo:
                 raise ToolError(
                     "Without `reference_images`, organic/character models from the local 3D model tend to look generic. "
-                    "Pass 1-3 `reference_images` (paths or URLs), use `visual='geometrico'` for hard-surface props, "
-                    "or set `text_only=True` to proceed from text alone."
+                    "Pass 1-3 `reference_images` (paths or URLs), pass `views` for multi-angle PNGs, "
+                    "use `visual='geometrico'` for hard-surface props, or set `text_only=True` to proceed from text alone."
                 )
 
         # Resolve local files and/or web URLs into multipart upload tuples
         upload_files: list[tuple[str, tuple[str, bytes, str]]] = []
         ref_dir = backend.storage_dir / "inspiracao"
+        view_labels_out: list[str | None] = []
+        for lbl, src in view_items:
+            if re.match(r"^https?://", src, re.I):
+                data, ext, stem = await _download_web_image(src)
+                _save_unique(ref_dir, stem, ext, data)
+                mime = mimetypes.guess_type(f"{stem}{ext}")[0] or "image/png"
+                upload_files.append(("views", (f"{stem}{ext}", data, mime)))
+            else:
+                p = Path(src).expanduser().resolve()
+                if not p.is_file():
+                    raise ToolError(f"View file not found: {p}")
+                ext = p.suffix.lower()
+                if ext not in (IMAGE_EXTS | {".bmp"}):
+                    raise ToolError(f"Unsupported view file type '{ext}' for {p.name}")
+                data = p.read_bytes()
+                fname = p.name
+                if ext == ".bmp":
+                    data = _to_png_bytes(data, max_side=4096)
+                    fname = f"{p.stem}.png"
+                mime = mimetypes.guess_type(fname)[0] or "application/octet-stream"
+                upload_files.append(("views", (fname, data, mime)))
+            view_labels_out.append(lbl)
+
         for idx, src in enumerate(refs):
             field_name = "file" if idx == 0 else "refs"
             if re.match(r"^https?://", src, re.I):
@@ -1088,7 +1146,12 @@ def create_mcp_server(
                     fields["texture"] = False
                     fields["paint"] = ""
 
-        if direct:
+        if view_items:
+            if any(view_labels_out):
+                fields["view_labels"] = json.dumps(view_labels_out)
+            if prompt_clean:
+                fields["description"] = prompt_clean
+        elif direct:
             if prompt_clean:
                 fields["description"] = prompt_clean
             fields.pop("style", None)
@@ -1146,11 +1209,14 @@ def create_mcp_server(
             fields.pop("texture_style", None)
             fields["ai_back"] = False
             fields.pop("sheet_paint", None)
-        if fields.get("paint") == "faces" and fields.get("texture") and "sheet_paint" not in fields:
+        if fields.get("paint") == "faces" and fields.get("texture") and not view_items and "sheet_paint" not in fields:
             fields["sheet_paint"] = True
 
-        how = f" · {len(upload_files)} ref(s)" if fields.get("guide") else ""
-        fields["note"] = f"(via MCP{how}) {prompt_clean}" if prompt_clean else f"(via MCP) {upload_files[0][1][0]}"
+        how = (
+            f" · {len(view_items)} view(s)" if view_items
+            else (f" · {len(upload_files)} ref(s)" if fields.get("guide") else "")
+        )
+        fields["note"] = f"(via MCP{how}) {prompt_clean}" if prompt_clean else f"(via MCP{how}) {upload_files[0][1][0]}"
 
         job = await backend.multipart_req("/api/jobs", fields, upload_files, timeout=300.0)
         return await _finish_job_response(backend, job, wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
@@ -1278,7 +1344,7 @@ def create_mcp_server(
     @mcp.tool(annotations=CREATE, structured_output=False)
     async def rig_model(
         job_id: Annotated[str, Field(description="Finished job ID to rig or re-rig with an automatic skeleton + animations.")],
-        rig_type: Annotated[RigTypeName | None, Field(description="Skeleton archetype: auto (detects humanoid/bird/quadruped), humanoid (R15), bird (2-legged avian/chicken), or quadruped (4-legged).")] = None,
+        rig_type: Annotated[RigTypeName | None, Field(description="Skeleton archetype: auto (detects humanoid/bird/quadruped/serpent), humanoid (R15), bird (2-legged avian/chicken), quadruped (4-legged), or serpent (limbless snake/worm/eel: 14-28 body bones along the spine, slither gait).")] = None,
         ai_rig: Annotated[bool, Field(description="Use the configured Vision AI layer (if active) to refine skeleton type, joints, wing boxes, and accessories.")] = True,
         regions: Annotated[list[dict[str, Any]] | None, Field(description="Optional skinning fixes from the body_map_grid: [{'box': [x0,y0,x1,y1], 'follow': 'not_arms'|'torso'|'not_legs'|'Head'|'UpperTorso'|'Chest'|'Pelvis'|...}].")] = None,
         arm_lift: Annotated[Literal["normal", "low"] | None, Field(description="Use 'low' when shoulder accessories/hair stick to arms.")] = None,

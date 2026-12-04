@@ -251,6 +251,23 @@ def warp_affine(ref, theta, R: int, device):
     return F.grid_sample(src, grid, mode="bilinear", padding_mode="zeros", align_corners=False)[0].permute(1, 2, 0)
 
 
+def render_guide(render, texture, azim: float = 0, elev: float = 0, R: int = 512):
+    """Render `texture` [T,T,3] from camera `(azim, elev)` onto pure white as a PIL RGB guide
+    for `refine_flow` when the matched camera is oblique (3/4 or elevated)."""
+    import torch
+    import torch.nn.functional as F
+    from PIL import Image
+
+    _, pos_clip = render.get_pos_from_mvp(elev, azim, None, None)
+    rast, _ = render.raster_rasterize(pos_clip, render.pos_idx, resolution=(R, R))
+    uv, _ = render.raster_interpolate(render.vtx_uv[None], rast, render.uv_idx)
+    vis = rast[0, ..., 3:4] > 0
+    grid = (uv[0, ..., :2] * 2 - 1)[None]
+    col = F.grid_sample(texture.permute(2, 0, 1)[None].float(), grid, mode="bilinear", align_corners=False)[0].permute(1, 2, 0)
+    img = torch.where(vis, col.clamp(0, 1), torch.ones_like(col))
+    return Image.fromarray((img.detach().cpu().numpy() * 255 + 0.5).astype(np.uint8), mode="RGB")
+
+
 def refine_flow(view, guide, mask, work: int = 512, smooth: float = 0.03, good_iou: float = 0.93):
     """Non-rigid correction. `guide` is the multiview model's own front view (PIL, any size),
     which was generated on the mesh's geometry and so sits exactly on its silhouette; dense

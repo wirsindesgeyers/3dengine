@@ -273,8 +273,9 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 raise HTTPException(422, "o Pixal3D já gera no detalhe máximo: use variação ou refaça os triângulos")
             if painted_by_faces(src) and not has_views:
                 need_image_ai()
+            keep_rig = bool(rig) and p.get("rig") is not False  # several variations: rig only the chosen one
             pipe = choose_pipeline(img.name if img is not None else None, alpha, sp.get("remove_bg", "auto"),
-                                   texture=textured, rig=bool(rig),
+                                   texture=textured, rig=keep_rig,
                                    paint=sp.get("paint") or "", has_views=has_views, engine=engine)
             octree = p.get("octree_resolution") or 380
             if action == "quality" and octree not in (256, 320, 380):
@@ -669,13 +670,14 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         6: ("acenando", "braços para cima", "pulando", "agachado", "correndo", "golpe"),
     }
 
-    def render_views(src: dict) -> Path:
-        """Blender render of a finished model, four views in one strip (cached until the model changes)."""
+    def render_views(src: dict, part: str = "views") -> Path:
+        """Blender render of a finished model in one strip (cached until the model changes): "views" = four
+        views of the whole model, "closeup" = two of its top third."""
         job_id = src["id"]
         model = file_of((src.get("result") or {}).get("model_url"))
         if model is None:
             raise HTTPException(410, "o modelo não está mais no disco")
-        out = q.job_dir(job_id) / "render" / "views.png"
+        out = q.job_dir(job_id) / "render" / f"{part}.png"
         script = WORKERS_DIR / "render_blender" / "render.py"
         with _render_lock:
             fresh = out.is_file() and out.stat().st_mtime >= max(model.stat().st_mtime, script.stat().st_mtime)
@@ -686,7 +688,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 from _sdk.blender import run_blender
 
                 out.parent.mkdir(parents=True, exist_ok=True)
-                r = run_blender(blender, script, model, out, "512", timeout=180)
+                r = run_blender(blender, script, model, out, "512", *(["closeup"] if part == "closeup" else []), timeout=180)
                 if "RENDER_OK" not in (r.stdout or "") or not out.is_file():
                     err = next((ln for ln in reversed(((r.stdout or "") + (r.stderr or "")).splitlines()) if "Error" in ln), "")
                     raise HTTPException(500, f"o Blender não conseguiu renderizar: {err[:300]}")
@@ -988,13 +990,15 @@ def register(app: FastAPI, h) -> None:  # h: Harness
 
     # ------------------------------------------------------------------ export
     @app.get("/api/jobs/{job_id}/render")
-    def render(job_id: str) -> FileResponse:
+    def render(job_id: str, part: str = "views") -> FileResponse:
         """Four views of the finished model (front, 3/4 from above, right side, back) rendered by
-        Blender: lets the CLI's AI judge the 3D shape. A model nobody opened in the viewer yet also
-        gets its gallery thumbnail from the 3/4 view."""
+        Blender: lets an AI judge the 3D result. part=closeup: the top third (a face) from two angles.
+        A model nobody opened in the viewer yet also gets its gallery thumbnail from the 3/4 view."""
+        if part not in ("views", "closeup"):
+            raise HTTPException(422, "part deve ser views ou closeup")
         src = get_done(job_id)
-        out = render_views(src)
-        if not (src.get("result") or {}).get("thumb_url"):
+        out = render_views(src, part)
+        if part == "views" and not (src.get("result") or {}).get("thumb_url"):
             from PIL import Image
 
             with Image.open(out) as im:

@@ -37,7 +37,7 @@ from PIL import ImageDraw
 from pydantic import Field
 
 from . import chat as chatmod
-from .config import IMAGE_EXTS, MESH_EXTS, REPO_ROOT, STORAGE_DIR
+from .config import IMAGE_EXTS, MESH_EXTS, REPO_ROOT, STORAGE_DIR, code_fingerprint
 from .core.pipeline import PIPELINES
 from .jobs_api import EXPORT_FORMATS
 from .projects import LOOKS, TARGETS, create_params
@@ -64,66 +64,53 @@ RigTypeName = Literal["auto", "humanoid", "bird", "quadruped", "serpent"]
 EngineName = Literal["auto", "hunyuan", "pixal3d"]
 ExportFormatName = Literal["glb", "roblox", "godot", "fbx_lod", "unreal", "fbx", "obj", "gltf", "stl", "ply", "usdz"]
 
-SERVER_INSTRUCTIONS = """3dengine is a local GPU-powered 3D asset studio (Hunyuan3D-2 + Blender + optional Image AI).
-Every model created or edited through MCP lives in the user's project library and updates live in the web UI.
+# MCP clients cut long server instructions (Claude Code at 4096 characters): keep this under
+# INSTRUCTIONS_LIMIT, most important first. Details belong in tool and parameter descriptions.
+INSTRUCTIONS_LIMIT = 4000
+SERVER_INSTRUCTIONS = """3dengine turns a picture or a description into a game-ready 3D model on the user's own GPU.
+Everything you make appears live in the user's library and web app.
 
-FOLLOW THIS WORKFLOW FOR HIGH-QUALITY, GAME-READY 3D ASSETS:
-1. CHECK ENVIRONMENT FIRST:
-   - Call `get_status` to inspect GPU/VRAM, model pack readiness (`setup_ready`), Blender, and whether
-     `ai_configured.image_generator` and `ai_configured.llm` are enabled.
-   - Call `list_projects` (or `get_project`) to choose the right project, or `create_project`/`update_project`
-     to configure target engine defaults (`roblox`, `godot`, `unity`, `print3d`, `free`).
-2. PLAN ONE STANDALONE ASSET PER CALL:
-   - Never ask for a cluttered multi-object scene ("desk with monitor, mug, and papers") in one mesh;
-     generate each prop separately and assemble them in the game engine.
-   - Avoid thin dangling parts (cables, chains, strings, thin antennas, whiskers) — the local 3D shape
-     model merges or turns them into spikes. Generate the solid body and add wires/ropes in-engine.
-   - Flat/thin sheets (single paper bill, thin plate) work poorly; build them as textured quads in-engine,
-     or frame thicker slabs (tray, book) at 3/4 from above.
-   - Characters for animation (`rig=True`): specify standing upright A-pose, arms slightly away from torso,
-     legs apart, and pass `kind="character"` (or `"creature"`).
-3. PICK THE RIGHT `visual` TO AVOID THE BLURRY DIFFUSION LOOK:
-   - `geometrico`: **ALWAYS use for hard-surface props & planar objects** (crates, arcade cabinets,
-     vending machines, chests, furniture, monitors, consoles, signs, vehicles, boxy sci-fi props,
-     anything with text, logos, labels, buttons, or screens). Draws a hard-surface reference and paints
-     EACH SIDE orthogonally with the Image AI — NO blurry multiview diffusion texture! (Requires Image AI.)
-   - `jogo`: 10k tris, 1K texture — default for organic props, creatures, stylized characters.
-   - `realista`: 20k tris, 2K texture, 380 octree detail — hero organic models/characters.
-   - `psx`: 3k tris, retro PS1 pixelated matte dithered texture (128px grid).
-   - `lowpoly`: 3k tris, flat-shaded planar geometry + multiview texture.
-   - `pixel`: 3k tris, flat-color pixel art texture.
-   - `forma`: dense untextured mesh (for 3D printing / sculpts).
-4. USE REFERENCE IMAGES WHENEVER POSSIBLE:
-   - The local 3D shape model is small; bare text prompts for organic/character assets look generic.
-   - Find 1-3 clean candidate images, verify them with `fetch_reference_image`, and pass them in
-     `reference_images` with a `prompt` explaining what to combine/keep/change.
-   - `visual="geometrico"` works well both from `prompt` alone AND with `reference_images`.
-   - Use `direct=True` ONLY when your single image is already an isolated front-facing cutout (or a `.glb`/`.obj` mesh).
-5. ALWAYS INSPECT AFTER GENERATION (`create_model(wait=True)` / `wait_job` / `inspect_model`):
-   - All three automatically return the 4-view 3D render (`front | 3/4 top | right | back`), the 2D base
-     image (`imagem_base_do_3d`), and for rigged models the gridded `body_map` (0..1) + test `poses`.
-   - Check the render critically and fix defects directly (never use natural-language chat workarounds):
-     * Floating blobs/debris -> `clean_model(job_id)` (or pass `box=[x0,y0,x1,y1]` from `body_map_grid`)
-     * Diffusion-blurred text/panels on a hard-surface prop -> recreate with `visual="geometrico"`
-     * Wrong back/side or detail focus -> `retexture_model(job_id, description=..., focus_box=..., ai_back=True)`
-     * Missing/wrong parts or pose -> `edit_model_image(job_id, instruction=...)` (English) or `regenerate_model`
-     * Stretched sleeves/hair/accessories on rig -> `rig_model(job_id, regions=[{"box":[...],"follow":"not_arms"}], arm_lift="low")`
-     * Retro PSX/pixel look -> `stylize_model(job_id, preset="psx"|"pixel"|"lowres")`
-     * Polycount too high/low -> `reprocess_model(job_id, target_tris=..., flat=...)`
-   - TWO ENGINES (`engine`): `hunyuan` (default, ~2-3 min) and the optional `pixal3d` (3-8 min, only when
-     `get_status` shows `pixal3d.available`). `auto` sends textured `character`/`creature` models to Pixal3D
-     and everything else to the default. Pixal3D is much better on faces, hair, sides and back; it is worse
-     on flat objects, packaging, transparent things, text and labels. What the camera saw is painted with
-     the input picture; unseen sides are invented (check them for made-up parts). Pass `engine` explicitly for vehicles or other volumetric props that need good
-     sides. Pixal3D models cannot be retextured or "quality"-rebuilt: use `regenerate_model`
-     (`engine="hunyuan"` switches back), `reprocess_model` (regenerates with the same seed) or `edit_model_image`.
-     Below ~10k triangles check thin parts (hair, straps) in the render.
-6. GPU QUEUE & RECOVERY:
-   - Only ONE job runs on the GPU at a time (2-10 min per full creation). Avoid firing heavy parallel creates
-     unless batching (`batch=True`, `wait=False`).
-   - If `create_model` or `wait_job` returns `still_running: true`, simply call `wait_job(job_id)` again.
-   - If a job fails transiently, call `get_model(job_id)` to read the exact stage error, then `retry_job(job_id)`.
-7. EXPORT: Call `export_model(job_id, output_path, fmt=...)` (`roblox`, `godot`, `fbx_lod`, `glb`, `stl`, etc.) once verified."""
+1. FIRST call `get_status`. Report any `warnings` (e.g. the server runs old code and needs a restart).
+
+2. PICK THE ROUTE FROM WHAT YOU HAVE
+A) The user gave a picture of the thing they want (attachment, file path, URL): `create_model(image=...)`.
+   It is modelled as it is: background removed locally, nothing redrawn, free. This is the normal case.
+B) Several pictures of the SAME object from different sides: `views=[...]` (free).
+C) The picture itself must change (other pose, remove a part, mix references) or there is no picture:
+   `reference_images` + `prompt`, or `prompt` alone. An image AI DRAWS A NEW PICTURE: PAID. Ask the user first
+   unless they already agreed.
+No file path for an attached picture? Ask for it; do not describe it in words instead.
+
+3. LOOK AT THE PICTURE, THEN SET
+- `kind`: "character" / "creature" for anything alive; "object" otherwise.
+- `rig=True` only for a whole body, standing, limbs apart from the body. A bust or a sitting pose rigs badly.
+- `visual` follows the picture's style: jogo (default, 10k tris), realista (hero, 20k, 2K texture),
+  psx / pixel / lowpoly only for that retro look, forma (no colour, 3D printing),
+  geometrico (boxy props with panels or text; PAID image AI paints each side).
+- `engine`: leave unset. Characters and creatures use Pixal3D when installed (best faces, hair, sides and back;
+  the front is painted from your picture). Pass "pixal3d" for vehicles and other volumetric props,
+  "hunyuan" for flat objects, packaging, text, transparent things.
+- One object per model. Thin dangling parts (wires, chains, whiskers) come out wrong.
+
+4. ALWAYS LOOK AT THE RESULT (returned by `create_model` / `wait_job`; again with `inspect_model`).
+Compare every view with the picture and tell the user honestly what is wrong. Unseen sides are invented.
+- Made-up or deformed part (a tail that was never there, fused limbs): it depends on the seed. Run
+  `regenerate_model(job_id, count=3, rig=False)`, pick from the comparison sheet, then `rig_model` the winner.
+  No seed is guaranteed: if every candidate repeats it, run another batch or say so.
+- Floating bits: `clean_model`. Stretching in the poses: `rig_model(regions=...)`. Retro look:
+  `stylize_model`. Triangle budget: `reprocess_model`.
+- `retexture_model` and mode="quality" exist only for the default engine.
+
+5. COST. Free: shape, texture, skeleton, style, clean, reprocess, variations of a picture model.
+Paid (external AI): new or edited pictures (reference_images, text only, `edit_model_image`), geometrico,
+`ai_back`, and the vision AI that refines skeletons when one is configured (`ai_rig=False` skips it).
+A result lists what it spent in `paid_ai`.
+
+6. TIME. One GPU job at a time: about 2-3 min (default engine), 2-8 min (Pixal3D). On `still_running: true`
+call `wait_job`. On failure read `get_model`, then `retry_job`.
+
+7. DELIVER with `export_model(job_id, output_path, fmt="roblox"|"godot"|"fbx_lod"|"unreal"|"glb"|"stl")`.
+Delete or cancel only when the user asks."""
 
 
 _VIEW_PREFIX_RX = re.compile(
@@ -214,6 +201,22 @@ def _progress_text(job: dict[str, Any]) -> str:
     return f"{pct}% · stage {idx}/{total} {label}{msg}".strip()
 
 
+def _paid_ai(job: dict[str, Any]) -> list[str]:
+    """What this job asked an external (paid) AI for, read from what the stages report."""
+    spent: list[str] = []
+    for s in (job.get("result") or {}).get("stages") or []:
+        worker, data = s.get("worker"), s.get("data") or {}
+        if worker == "ai_image" and s.get("outcome", "ok") == "ok":
+            spent.append("image AI: drew or edited the base picture")
+        elif worker == "texture_faces" and data.get("ai_calls"):
+            spent.append(f"image AI: {data['ai_calls']} call(s) painting sides")
+        elif worker == "texture_hy3d" and (data.get("reference") or {}).get("back"):
+            spent.append("image AI: drew the back view")
+        elif worker == "rig_blender" and (data.get("vision_calls") or data.get("vision_rig")):
+            spent.append("vision AI: refined the skeleton")
+    return spent
+
+
 def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
     res = job.get("result") or {}
     metrics = res.get("metrics") or {}
@@ -233,6 +236,8 @@ def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
     }
     if job.get("error"):
         out["error"] = job["error"]
+    if _paid_ai(job):
+        out["paid_ai"] = _paid_ai(job)
     if metrics:
         out["metrics"] = metrics
     if isinstance(metrics.get("shape_selection"), dict):
@@ -271,8 +276,8 @@ def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
         out["model_url"] = res["model_url"]
     if status == "done":
         out["next_steps"] = (
-            "Review the 4-view render and base image; fix issues with clean_model/retexture_model/"
-            "edit_model_image/rig_model/stylize_model/reprocess_model, or call export_model when ready."
+            "Compare every view with the base image and say what is wrong. Made-up parts: regenerate_model(count=3, "
+            "rig=False). Other fixes: clean_model, rig_model, stylize_model, reprocess_model. Then export_model."
         )
     elif status in ("failed", "cancelled"):
         out["next_steps"] = (
@@ -509,6 +514,7 @@ async def _collect_inspection(
     include_base_image: bool = True,
     include_rig_views: bool = True,
     include_refs: bool = False,
+    include_closeup: bool | None = None,
     save_dir: str | None = None,
 ) -> list[Any]:
     """Fetch job visual artifacts and return [summary_json, label, Image, ...] blocks."""
@@ -529,6 +535,15 @@ async def _collect_inspection(
             images.append(("render_3d_views.png", "3D Render (front | 3/4 top | right side | back)", png))
         except ToolError as e:
             warnings.append(f"3D render unavailable: {e}")
+
+    if include_closeup is None:  # faces are a few pixels in the full views
+        include_closeup = params.get("preset") in ("character", "creature") or bool((res.get("metrics") or {}).get("rig_type"))
+    if include_render and include_closeup and job.get("status") == "done":
+        try:
+            raw, _ = await backend.bytes_req(f"/api/jobs/{job_id}/render?part=closeup", timeout=240.0)
+            images.append(("render_3d_closeup.png", "Close-up of the top third (face): front | 3/4", _to_png_bytes(raw)))
+        except ToolError as e:
+            warnings.append(f"Close-up unavailable: {e}")
 
     seen_urls: set[str] = set()
     if include_base_image:
@@ -605,6 +620,45 @@ async def _collect_inspection(
     for _, caption, png in images:
         blocks.append(caption)
         blocks.append(Image(data=png, format="png"))
+    return blocks
+
+
+async def _comparison_sheet(backend: BackendClient, jobs: list[dict[str, Any]]) -> list[Any]:
+    """The 4-view renders of several finished models, one labelled row each (A, B, C...)."""
+    rows: list[tuple[str, PILImage.Image]] = []
+    table: list[dict[str, Any]] = []
+    for letter, job in zip("ABCDEF", jobs):
+        entry = {"row": letter, **{k: v for k, v in _summarize_job(job).items()
+                                   if k in ("id", "title", "status", "engine", "paid_ai", "error")}}
+        entry["seed"] = (job.get("params") or {}).get("seed")
+        metrics = (job.get("result") or {}).get("metrics") or {}
+        entry["tris"] = metrics.get("tris")
+        if job.get("status") == "done":
+            try:
+                raw, _ = await backend.bytes_req(f"/api/jobs/{job['id']}/render", timeout=240.0)
+                with PILImage.open(io.BytesIO(raw)) as im:
+                    rows.append((f"{letter}  {job['id']}  seed {entry['seed']}", im.convert("RGB")))
+            except ToolError as e:
+                entry["warning"] = f"render unavailable: {e}"
+        table.append(entry)
+    blocks: list[Any] = [json.dumps({"models": table, "next_steps": (
+        "Compare the rows view by view (back and side included: made-up parts hide there). Keep the best id; "
+        "inspect_model it for a close-up, then rig_model or export_model. The others stay in the library."
+    )}, ensure_ascii=False, indent=2)]
+    if rows:
+        label = 26
+        width = max(im.width for _, im in rows)
+        sheet = PILImage.new("RGB", (width, sum(im.height + label for _, im in rows)), (24, 24, 28))
+        draw = ImageDraw.Draw(sheet)
+        y = 0
+        for text, im in rows:
+            draw.text((8, y + 7), text, fill=(255, 220, 120))
+            sheet.paste(im, (0, y + label))
+            y += im.height + label
+        buf = io.BytesIO()
+        sheet.save(buf, "PNG")
+        blocks += ["Comparison: each row is front | 3/4 top | right side | back",
+                   Image(data=_to_png_bytes(buf.getvalue(), max_side=2048), format="png")]
     return blocks
 
 
@@ -760,6 +814,9 @@ def create_mcp_server(
     def guide_troubleshooting() -> str:
         return (
             "# Troubleshooting 3dengine Models\n\n"
+            "- **Part that was never in the picture, or fused/deformed limbs on unseen sides**: `regenerate_model(job_id, count=3, rig=False)`, pick, then rig.\n"
+            "- **Result drifted from the user's picture**: it was probably redrawn. Create again with `image=` (as it is).\n"
+            "- **New options ignored / odd 4xx**: `get_status` warnings: the server may need a restart.\n"
             "- **Blurry/melted text, decals, or panels on props**: Recreate with `visual='geometrico'`.\n"
             "- **Floating debris/blobs around hands, feet, or base**: Call `clean_model(job_id)` (or pass `box` from `body_map_grid`).\n"
             "- **Generic/weak organic shape**: Provide 1-3 clear front/3-4 `reference_images` instead of bare text.\n"
@@ -783,10 +840,11 @@ def create_mcp_server(
     ) -> str:
         visual = "geometrico" if is_hard_surface else "jogo"
         step2 = (
-            'Use visual="geometrico" so each flat face is painted sharply without diffusion blur.'
+            'If the user gave a picture, pass it as `image`. With text only, visual="geometrico" paints each flat '
+            'face sharply (paid image AI: ask first).'
             if is_hard_surface
-            else 'Gather 1-3 clean front/3-4 reference images via `fetch_reference_image` '
-                 '(or use user-provided images) and use visual="jogo" or "realista".'
+            else 'If the user gave a picture, pass it as `image` (free, used as it is). Without one, gather 1-3 '
+                 'references with `fetch_reference_image` and use `reference_images` + `prompt` (paid image AI: ask first).'
         )
         return (
             f"Create a standalone 3D game asset for {target}: {description}\n\n"
@@ -811,7 +869,8 @@ def create_mcp_server(
             "2. Choose the lightest targeted tool:\n"
             "   - Floating artifacts -> `clean_model`\n"
             "   - Blurry/wrong surface colors -> `retexture_model` (or recreate with `visual='geometrico'` for hard-surface)\n"
-            "   - Missing/wrong geometry parts -> `edit_model_image`\n"
+            "   - Made-up or deformed parts -> `regenerate_model(count=3, rig=False)` and pick\n"
+            "   - Missing parts that every seed gets wrong -> `edit_model_image` (paid image AI)\n"
             "   - Rig skinning stretching -> `rig_model` with `regions` from `body_map_grid`\n"
             "   - Retro PSX/pixel aesthetic -> `stylize_model`\n"
             "   - Polycount/flatness -> `reprocess_model`\n"
@@ -837,7 +896,14 @@ def create_mcp_server(
         running = [_summarize_job(j) for j in jobs if j.get("status") == "running"]
         queued = [_summarize_job(j) for j in jobs if j.get("status") == "queued"]
         pack = next((p for p in setup.get("packs") or [] if p.get("id") == setup.get("pack")), None)
+        warnings: list[str] = []
+        if sys_info.get("code") != code_fingerprint():
+            warnings.append(
+                "The running 3dengine server was started from different code than what is on disk: ask the user to "
+                "restart it (close the server window, then `3de up`). Until then new options may be silently ignored."
+            )
         return {
+            "warnings": warnings,
             "server_url": backend.base_url,
             "gpu": sys_info.get("gpu"),
             "vram_used_mb": sys_info.get("vram_used_mb"),
@@ -1021,13 +1087,14 @@ def create_mcp_server(
 
     @mcp.tool(annotations=CREATE, structured_output=False)
     async def create_model(
+        image: Annotated[str | None, Field(description="THE picture of the thing to model: local path or http(s) URL (or a .glb/.obj/.stl/.fbx mesh). Modelled as it is: background removed locally, nothing redrawn, free. Use this whenever the user hands you the picture they want.")] = None,
         prompt: Annotated[str | None, Field(description="Clear description of the single object/character to create, and how to use the reference_images.")] = None,
-        reference_images: Annotated[list[str] | None, Field(description="Up to 4 local image paths or http(s) image URLs (strongly recommended for non-geometric models). In `direct=True`, pass 1 local image or mesh (.glb/.obj/.stl/.fbx).")] = None,
+        reference_images: Annotated[list[str] | None, Field(description="PAID route: up to 4 pictures an image AI uses to DRAW A NEW picture following `prompt`; that drawing becomes the model. For the picture as it is, use `image` instead.")] = None,
         views: Annotated[list[str] | dict[str, str] | None, Field(description="Multi-view mode (2-16 photos/renders of the same object from different angles, or a dict mapping `front`/`right`/`back`/`left`/`top`/`threequarter` to paths/URLs, or `'front:path'` items). Uses user PNGs directly for shape (2mini vs 2mv) and face textures with zero image-AI calls.")] = None,
         visual: Annotated[VisualName | None, Field(description="Preset controlling mesh + texture pipeline: `geometrico` (HARD-SURFACE: flat planes + crisp per-face AI painting, NO diffusion blur), `jogo` (10k tris, 1K), `realista` (20k tris, 2K), `psx`, `lowpoly`, `pixel`, `forma` (untextured).")] = None,
         project: Annotated[str | None, Field(description="Project ID or unique partial name (defaults to the most recently used project).")] = None,
         title: Annotated[str | None, Field(description="Short display name for the model in the library.")] = None,
-        direct: Annotated[bool, Field(description="Use the single provided image/mesh directly as-is without AI redrawing (only when it is already an isolated front-view cutout or 3D mesh).")] = False,
+        direct: Annotated[bool, Field(description="Older spelling of `image`: use the single entry of `reference_images` as it is.")] = False,
         text_only: Annotated[bool, Field(description="Explicitly allow text-only creation without reference images (not required when `visual='geometrico'`).")] = False,
         kind: Annotated[KindName | None, Field(description="Model category: character | creature | object | lowpoly | roblox | print3d. Use 'character' or 'creature' with `rig=True`.")] = None,
         rig: Annotated[bool | None, Field(description="Generate an automatic skeleton + animations (humanoid R15, bird/chicken, or quadruped).")] = None,
@@ -1054,13 +1121,18 @@ def create_mcp_server(
         engine: Annotated[EngineName | None, Field(description="3D engine (defaults to the project's): auto = Pixal3D for textured characters/creatures when installed | hunyuan = default engine | pixal3d = second engine (better faces/sides/back, worse flat objects and text; one image, always textured, 3-8 min).")] = None,
         ctx: Context | None = None,
     ) -> list[Any]:
-        """Create a new 3D model in 3dengine.
+        """Create one 3D model and (with wait=True) return its renders.
 
-        Tips for best quality:
-        - Hard-surface props (crates, arcade cabinets, chests, furniture, screens, signs, vehicles): pass `visual='geometrico'`!
-        - Characters/creatures/organic assets: provide 1-3 `reference_images` + `prompt` (or `direct=True` on an already isolated front image).
-        - One standalone object per call; omit thin dangling wires/cables/chains.
+        Three routes: `image` = this picture, as it is (free, the normal case); `views` = several pictures of
+        the same object (free); `reference_images`/`prompt` = an image AI draws a new picture first (PAID).
         """
+        if image:
+            if reference_images or direct or views:
+                raise ToolError("`image` is the picture used as it is: do not combine it with reference_images, direct or views.")
+            if visual == "geometrico":
+                raise ToolError("visual='geometrico' redraws the picture with a paid image AI, so it cannot take `image`: "
+                                "use `reference_images` + `prompt` (after the user agrees to the cost), or another visual.")
+            reference_images, direct = [image], True
         refs = list(reference_images or [])
         view_items: list[tuple[str | None, str]] = []
         if isinstance(views, dict):
@@ -1094,6 +1166,16 @@ def create_mcp_server(
                 candidates=lk.get("candidates", 1),
             )
 
+        adjusted: list[str] = []
+        if direct:  # "as it is" must not turn into a paid redraw because of a project default
+            if fields.get("paint") == "faces":
+                if visual == "geometrico":
+                    raise ToolError("visual='geometrico' redraws the picture with a paid image AI: drop `direct`, or pick another visual.")
+                fields["paint"] = ""
+                adjusted.append("the project's geometrico look was not applied: it would redraw the picture with a paid image AI")
+            if ai_back is None and fields.get("ai_back"):
+                fields["ai_back"] = False
+                adjusted.append("the project's ai_back default was not applied (paid image AI); pass ai_back=True to use it")
         is_geo = (fields.get("paint") == "faces")
         if view_items:
             pass
@@ -1104,11 +1186,11 @@ def create_mcp_server(
             raise ToolError("`reference_images` require a `prompt` explaining what to create and combine from them.")
         elif not refs:
             if not prompt_clean:
-                raise ToolError("Provide `prompt` (ideally with `reference_images`), pass `views`, or set `direct=True` with an image/mesh.")
+                raise ToolError("Provide `image` (the picture of the thing, used as it is), `views`, or `prompt` (with `reference_images`).")
             if not text_only and not is_geo:
                 raise ToolError(
                     "Without `reference_images`, organic/character models from the local 3D model tend to look generic. "
-                    "Pass 1-3 `reference_images` (paths or URLs), pass `views` for multi-angle PNGs, "
+                    "If you have the picture itself pass `image`; otherwise pass 1-3 `reference_images`, `views` for multi-angle PNGs, "
                     "use `visual='geometrico'` for hard-surface props, or set `text_only=True` to proceed from text alone."
                 )
 
@@ -1245,7 +1327,10 @@ def create_mcp_server(
         fields["note"] = f"(via MCP{how}) {prompt_clean}" if prompt_clean else f"(via MCP{how}) {upload_files[0][1][0]}"
 
         job = await backend.multipart_req("/api/jobs", fields, upload_files, timeout=300.0)
-        return await _finish_job_response(backend, job, wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
+        blocks = await _finish_job_response(backend, job, wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
+        if adjusted:
+            blocks.append("Adjusted: " + "; ".join(adjusted) + ".")
+        return blocks
 
     # ------------------------------------------------------------------ monitoring & inspection
     @mcp.tool(annotations=RO)
@@ -1292,6 +1377,7 @@ def create_mcp_server(
         include_base_image: Annotated[bool, Field(description="Include the 2D base image that was converted into 3D.")] = True,
         include_rig_views: Annotated[bool, Field(description="For rigged models, include gridded body map (0..1) and test pose strip.")] = True,
         include_refs: Annotated[bool, Field(description="Also attach the original uploaded reference images.")] = False,
+        include_closeup: Annotated[bool | None, Field(description="Larger render of the top third (face), front and 3/4. Default: on for characters, creatures and rigged models.")] = None,
         save_dir: Annotated[str | None, Field(description="Optional directory to also write all rendered PNGs to disk.")] = None,
     ) -> list[Any]:
         """Inspect a 3D model visually and numerically. Always call this (or use `wait=True`) before exporting."""
@@ -1303,6 +1389,7 @@ def create_mcp_server(
             include_base_image=include_base_image,
             include_rig_views=include_rig_views,
             include_refs=include_refs,
+            include_closeup=include_closeup,
             save_dir=save_dir,
         )
 
@@ -1380,7 +1467,8 @@ def create_mcp_server(
         wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true`.")] = 180,
         ctx: Context | None = None,
     ) -> list[Any]:
-        """Add or refine an automatic skeleton (humanoid R15, bird/chicken, or quadruped) and animations (requires Blender)."""
+        """Add or refine an automatic skeleton (humanoid R15, bird/chicken, quadruped, serpent) and animations
+        (requires Blender). With a vision AI configured, ai_rig=True makes a paid call."""
         body: dict[str, Any] = {"animations": animations, "rigid_islands": rigid_islands, "ai_rig": ai_rig}
         if rig_type is not None:
             body["rig_type"] = rig_type
@@ -1442,11 +1530,14 @@ def create_mcp_server(
         detail: Annotated[DetailName | None, Field(description="For mode='quality': normal (256), medio (320), or alto (380, default).")] = None,
         candidates: Annotated[int | None, Field(ge=1, le=8, description="Best-of-N 3D shape candidates (1-8) to generate and select the cleanest mesh.")] = None,
         engine: Annotated[Literal["hunyuan", "pixal3d"] | None, Field(description="Rebuild with the other 3D engine (default: the engine of the source model).")] = None,
+        count: Annotated[int, Field(ge=1, le=4, description="mode='variation' only: make this many seeds and return one comparison sheet to pick from (the cure for made-up or deformed parts).")] = 1,
+        rig: Annotated[bool | None, Field(description="False: leave the skeleton out of the variations of a rigged model (rig only the one you pick).")] = None,
         wait: Annotated[bool, Field(description="Wait for completion and return updated renders.")] = True,
-        wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true`.")] = 180,
+        wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait (all variations together) before returning `still_running: true`.")] = 600,
         ctx: Context | None = None,
     ) -> list[Any]:
-        """Run a fresh seed variation or higher-resolution shape pass from a finished model's image."""
+        """New seed(s) or a higher-resolution shape pass from a finished model's image. count=3 gives three
+        candidates side by side; costs nothing extra on picture models (minutes of GPU each)."""
         body: dict[str, Any] = {}
         if mode == "quality":
             body["octree_resolution"] = DETAIL_RESOLUTIONS[detail or "alto"]
@@ -1454,8 +1545,39 @@ def create_mcp_server(
             body["candidates"] = candidates
         if engine is not None:
             body["engine"] = engine
-        job = await backend.json_req("POST", f"/api/jobs/{job_id}/actions/{mode}", json_body=body)
-        return await _finish_job_response(backend, job, wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
+        if rig is not None:
+            body["rig"] = rig
+        if count > 1 and mode != "variation":
+            raise ToolError("`count` applies to mode='variation' only.")
+        jobs = [await backend.json_req("POST", f"/api/jobs/{job_id}/actions/{mode}", json_body=body) for _ in range(count)]
+        if count == 1:
+            return await _finish_job_response(backend, jobs[0], wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
+        ids = [j["id"] for j in jobs]
+        deadline = time.monotonic() + max(5, min(int(wait_timeout_s), 1800))
+        pending = not wait
+        if wait:
+            for k, j in enumerate(jobs):
+                jobs[k], finished = await _wait_for_job(backend, j["id"], timeout_s=max(1, int(deadline - time.monotonic())), ctx=ctx)
+                pending = pending or not finished
+        if pending:
+            return [json.dumps({"still_running": True, "job_ids": ids,
+                                "next_step": f"Call compare_models(job_ids={ids}) when they finish (it waits)."},
+                               ensure_ascii=False, indent=2)]
+        return await _comparison_sheet(backend, jobs)
+
+    @mcp.tool(annotations=RO, structured_output=False)
+    async def compare_models(
+        job_ids: Annotated[list[str], Field(min_length=2, max_length=6, description="2 to 6 job IDs to put side by side (e.g. variations, or the two engines on one picture).")],
+        wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait for unfinished jobs (all together).")] = 600,
+        ctx: Context | None = None,
+    ) -> list[Any]:
+        """One labelled image with the 4-view render of several models, to choose the best one."""
+        deadline = time.monotonic() + wait_timeout_s
+        jobs = []
+        for job_id in job_ids:
+            job, _ = await _wait_for_job(backend, job_id, timeout_s=max(1, int(deadline - time.monotonic())), ctx=ctx)
+            jobs.append(job)
+        return await _comparison_sheet(backend, jobs)
 
     # ------------------------------------------------------------------ export & lifecycle
     @mcp.tool(annotations=MUTATE)

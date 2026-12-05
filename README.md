@@ -138,6 +138,7 @@ Para ligar o 3dengine como servidor **MCP** em qualquer IA (Claude Desktop, Clau
 ```powershell
 3de mcp-config                          # mostra o JSON para mcpServers (usa 3de-mcp.cmd)
 3de mcp-config --client claude-code     # comando pronto do Claude Code
+3de install-skill                       # ensina o fluxo ao Claude Code (~/.claude/skills)
 ```
 
 Pelo terminal (`3de`), você também pode gerar, inspecionar e ajustar diretamente:

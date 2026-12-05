@@ -1,106 +1,99 @@
 ---
 name: 3dengine
-description: Gera, inspeciona, ajusta e exporta modelos 3D (props, personagens, criaturas) com o 3dengine local do usuário via servidor MCP (`3de-mcp.cmd`) ou CLI `3de` — escolhendo o visual certo (`geometrico` para objetos hard-surface pintados por face, ou referências de imagem + `jogo`/`realista`/`psx` para orgânicos e personagens) e entregando pronto para Roblox, Godot, Unity ou impressão 3D.
+description: Gera, inspeciona, corrige e exporta modelos 3D (personagens, criaturas, props) no 3dengine local do usuário, pelo servidor MCP `3dengine` ou pela CLI `3de`. Use sempre que o usuário mandar uma imagem e quiser o modelo 3D dela, pedir um asset/modelo/personagem ("gera um X", "preciso de um asset"), ou quiser mexer num modelo que já existe (rosto, textura, esqueleto, PSX, triângulos, exportar para Roblox/Godot/Unity/impressão).
 ---
 
-# 3dengine (MCP e CLI `3de`)
+# 3dengine
 
-O 3dengine é um estúdio local (FastAPI + GPU com Hunyuan3D-2 + Blender + IA de imagem opcional) que gera modelos 3D texturizados, com esqueleto R15 e 6 animações opcionais. Tudo o que o agente cria aparece ao vivo na interface web (`http://127.0.0.1:8000`).
+Estúdio 3D local (GPU do usuário + Blender). Tudo o que você cria aparece ao vivo na interface web (`http://127.0.0.1:8000`).
 
-> **Prefira o MCP `3dengine` sempre que estiver conectado** (`3de mcp-config` mostra como ligar em qualquer IA). As ferramentas MCP devolvem os renders 3D, a imagem base e o mapa do corpo com grade `0..1` diretamente na resposta (`ImageContent`), sem depender de shell nem caminhos no disco. Se não estiver no ambiente MCP, use a CLI `3de`.
+**Use o MCP `3dengine` quando estiver conectado**: as imagens voltam na própria resposta. Sem MCP, use a CLI (seção no fim).
 
-## Tabela de decisão: qual `visual` usar (pare a "cara de difusão")
+## 1. Antes de tudo
 
-| O que você está criando | `visual` | Por quê |
+`get_status`. Se vier algo em `warnings` (por exemplo, servidor rodando código antigo), diga ao usuário antes de gerar.
+
+## 2. Escolha o caminho pelo que o usuário te deu
+
+| O que você tem | Chamada | Custo |
 |---|---|---|
-| Caixas, fliperama, máquina de venda, baú, móvel, monitor, placa, veículo, objeto mecânico, qualquer peça com **letras, botões, adesivos, telas ou quinas retas** | **`geometrico`** | Gera uma referência de faces planas e pinta **cada lado ortogonalmente** pela IA de imagem — zero cara borrada de difusão. Exige gerador de imagem configurado. |
-| Prop orgânico, criatura ou personagem estilizado para jogo | **`jogo`** | 10 mil triângulos, textura 1K equilibrada. |
-| Personagem ou prop herói detalhado | **`realista`** | 20 mil triângulos, textura 2K, forma em octree 380. |
-| Jogo retrô PS1 | **`psx`** | 3 mil triângulos, textura 128 px com pontilhado e acabamento fosco. |
-| Low poly facetado clássico | **`lowpoly`** | 3 mil triângulos com faces planas + textura multiview. |
-| Arte em pixel art | **`pixel`** | 3 mil triângulos, cores chapadas em pixel art. |
-| Escultura / impressão 3D sem cor | **`forma`** | Malha densa sem textura (`stl` / `glb`). |
+| **A imagem do que ele quer** (anexo, caminho, URL) | `create_model(image=...)` | grátis |
+| Várias imagens do **mesmo** objeto, de lados diferentes | `create_model(views=[...])` ou `views={"front": ..., "back": ...}` | grátis |
+| A imagem precisa **mudar** (outra pose, tirar uma parte, misturar referências) | `create_model(reference_images=[...], prompt=...)` | **IA de imagem paga** |
+| Só uma descrição | procure referências (`fetch_reference_image`) e use a linha acima, ou `prompt` com `visual="geometrico"` / `text_only=True` | **IA de imagem paga** |
+| Uma malha pronta (`.glb`, `.obj`…) | `create_model(image=...)` | grátis |
 
-## Motor 3D: `engine` (`--engine`)
+- `image` usa o desenho **como ele é** (só o fundo é removido, localmente). É o caso normal. Não mande a imagem do usuário em `reference_images`: isso manda uma IA redesenhá-la, cobra e muda o resultado.
+- Imagem anexada no chat sem caminho de arquivo: peça o caminho. Não troque a imagem por uma descrição em texto.
+- Antes de qualquer chamada paga, pergunte ao usuário, a menos que ele já tenha autorizado.
 
-| `engine` | Quando |
+## 3. Olhe a imagem e ajuste
+
+- `kind`: `character` ou `creature` para o que é vivo; `object` para o resto.
+- `rig=True` só para corpo inteiro, de pé, com braços e pernas separados do tronco. Busto, sentado ou enrolado dá esqueleto ruim.
+- `visual` segue o estilo do desenho:
+
+| `visual` | Quando |
 |---|---|
-| `auto` (padrão do projeto) | Pixal3D para `character`/`creature` com textura quando instalado; o resto no padrão. |
-| `pixal3d` | Quando lados e costas importam: personagem, criatura, veículo, prop volumoso. 3–8 min, uma imagem, sempre com textura. |
-| `hunyuan` | Objeto chapado de frente, embalagem, plástico transparente, texto/rótulo, multivista, `geometrico`, `forma`, ou pressa. |
+| `jogo` | padrão: 10 mil triângulos, textura 1K |
+| `realista` | herói: 20 mil triângulos, textura 2K |
+| `psx`, `pixel`, `lowpoly` | só se o pedido for esse estilo retrô |
+| `forma` | sem cor (impressão 3D) |
+| `geometrico` | caixas, fliperama, móveis, placas, texto: uma IA de imagem pinta lado a lado (**paga**, e redesenha a base) |
 
-Confira em `get_status` (`pixal3d.available`) / `3de status`. Modelos do Pixal3D não têm repintura nem "mais detalhe": gere uma variação (`engine="hunyuan"` volta ao padrão). A frente é pintada com a própria imagem; lados e costas são inventados: compare o render antes de entregar, e abaixo de ~10 mil triângulos confira cabelo e alças.
+- `engine`: deixe sem passar. Personagem e criatura vão para o **Pixal3D** quando instalado (melhor em rosto, cabelo, lados e costas; a frente é pintada com a própria imagem). Peça `engine="pixal3d"` para veículo e prop volumoso; `engine="hunyuan"` para objeto chapado, embalagem, texto ou plástico transparente, ou quando houver pressa.
+- **Um modelo = um objeto.** Cena vira várias chamadas. Fios, correntes e bigodes finos saem errados: gere o corpo sólido e faça o resto na engine.
+- Objeto chato (bandeja, livro) sai melhor visto em 3/4 de cima; uma folha ou nota é melhor fazer como plano + textura direto na engine. Objeto pequeno e cheio de detalhe pede 8 a 12 mil triângulos.
 
-## O que o 3D local consegue (planeje os assets antes de gerar)
+## 4. Sempre olhe o resultado
 
-O modelo imagem→3D local é pequeno: ele **funde ou some com partes finas** e **derrete objetos pequenos amontoados**:
-- **Um asset = um objeto isolado.** "Estação de café", "mesa posta" ou "bancada com ferramentas" viram chamadas separadas (garrafa, xícara, bandeja…), montadas depois no motor do jogo.
-- **Nada fino pendurado:** fios, correntes, cabos, cordas, antenas finas ou bigodes viram espinhos ou somem — gere só a parte sólida e faça o fio no motor do jogo.
-- **Coisas muito finas** (folha de papel, cédula) é melhor fazer direto no motor com plano + textura; objetos chatos (bandeja, livro) funcionam melhor em vista 3/4 de cima.
-- **Personagem para animar (`rig=True`):** peça de pé, em **A-pose** (braços afastados do tronco, pernas separadas) e passe `kind="character"` (ou `"creature"`).
-- **Objetos orgânicos/personagens precisam de referências:** sem `reference_images` (`--ref`), o modelo local tende a inventar formas genéricas. Para `geometrico`, só texto já funciona bem (e referências também ajudam).
+`create_model` e `wait_job` já devolvem as imagens; `inspect_model` repete (com close do rosto em personagem). Compare **cada vista** com o desenho original, inclusive lado e costas, e diga com franqueza o que ficou ruim. Não entregue sem olhar.
 
----
+O que a imagem não mostra é inventado, e a invenção muda com a semente. Nenhuma semente é garantida: se todas as candidatas repetirem o defeito, rode outra leva ou diga isso ao usuário.
 
-## Fluxo recomendado pelo MCP
+| Defeito | Conserto |
+|---|---|
+| Parte que não existe (rabo, alça, volume nas costas), membro fundido ou torto | `regenerate_model(job_id, count=3, rig=False)` → escolha na folha de comparação → `rig_model` na escolhida |
+| Comparar modelos ou os dois motores na mesma imagem | `compare_models(job_ids=[...])` |
+| Pedaços soltos | `clean_model(job_id)` ou com `box` da grade do mapa do corpo |
+| Todas as sementes erram a mesma parte | `edit_model_image(job_id, instruction="...")` (em inglês, **paga**) |
+| Braço puxando capa, cabelo ou ombro nas poses | `rig_model(job_id, regions=[{"box": [x0,y0,x1,y1], "follow": "not_arms"}], arm_lift="low")` |
+| Esqueleto do tipo errado | `rig_model(job_id, rig_type="humanoid"\|"bird"\|"quadruped"\|"serpent")` |
+| Estilo retrô | `stylize_model(job_id, preset="psx"\|"pixel"\|"lowres")` |
+| Triângulos demais ou de menos | `reprocess_model(job_id, target_tris=...)` |
+| Textura fraca (só motor padrão) | `retexture_model(job_id, ...)` |
 
-1. **Ambiente e projeto:**
-   - `get_status()` → confirma GPU/VRAM, pacotes baixados (`setup_ready`), gerador de imagem e Blender.
-   - `list_projects()` / `get_project(project)` → escolhe o projeto certo (ou `create_project` / `update_project`).
-2. **Referências (para não-geométricos):**
-   - Use imagens do usuário ou busque candidatas na web e chame `fetch_reference_image(url)` para baixar e **enxergar** cada uma inline antes de escolher 1–3 boas (assunto inteiro, frente/3-4, sem cortes).
-3. **Criar:**
-   - `create_model(prompt=..., reference_images=[...], visual=..., project=..., rig=..., wait=True)`
-   - Quando o usuário mandar várias fotos/PNGs do **mesmo** objeto de vários ângulos ("fique igual a estes PNGs"): passe `views=[...]` (2 a 16 caminhos/URLs ou `{"front": ..., "right": ..., "back": ..., "left": ..., "top": ...}`), de preferência com `visual="lowpoly"` ou `"geometrico"`. Zero chamadas de IA de imagem: classifica os ângulos, compara `2mini` × `2mv` por silhueta e projeta os PNGs direto nas faces.
-   - Se `wait_timeout_s` estourar em criações pesadas, a ferramenta retorna `still_running: true` sem erro: basta chamar `wait_job(job_id)` de novo.
-4. **Inspecionar (obrigatório antes de entregar):**
-   - `create_model(wait=True)`, `wait_job` e `inspect_model` já devolvem as imagens inline:
-     1. **Render 3D em 4 vistas** (`frente | 3/4 de cima | lado direito | costas`)
-     2. **Imagem base 2D** (`imagem_base_do_3d`)
-     3. Se tiver esqueleto: **mapa do corpo com grade `0..1`** + **poses de teste**
-5. **Corrigir com ferramentas diretas (sem chat):**
-   - Bolinhas/lascas flutuando → `clean_model(job_id)` (ou `box=[x0,y0,x1,y1]` da grade)
-   - Textura borrada de difusão em objeto duro → recrie com `visual="geometrico"`
-   - Costas/rosto/detalhes fracos em orgânicos → `retexture_model(job_id, description=..., focus_box=[...], ai_back=True)`
-   - Modelo geométrico (`visual="geometrico"`) → `sheet_paint=True` e `candidates=3` (best-of-N da forma contra falhas) já são o padrão; passe `--candidates 3..4` em peças difíceis de qualquer visual ou `sheet_paint=False` só se precisar forçar pintura lado a lado
-   - Falha de forma/geometria → `regenerate_model(job_id, mode="variation", candidates=3)` (escolhe a melhor de N sementes por consenso + silhueta + detectores)
-   - Falta ou sobra parte na silhueta → `edit_model_image(job_id, instruction="english instruction")`
-   - Braço puxando capa/cabelo/ombro nas poses → `rig_model(job_id, regions=[{"box":[x0,y0,x1,y1],"follow":"not_arms"}], arm_lift="low")`
-   - Criatura não-humana (galinha/ave ou quadrúpede) ou acessório complexo → `rig_model(job_id, rig_type="auto"|"bird"|"quadruped", ai_rig=True)` (detecta automaticamente galinhas/aves com asas e boné/acessórios quando há Visão configurada; gera clipe `Fly` para aves)
-   - Corpo sem patas (cobra, minhoca, enguia) → `rig_model(job_id, rig_type="serpent")` (o `auto` também detecta). Gere a cobra **esticada em S, vista de cima em 3/4**, não enrolada: voltas encostadas viram uma malha só e esticá-las no rastejar estica a pele
-   - Estilo retrô sem refazer malha/esqueleto → `stylize_model(job_id, preset="psx"|"pixel"|"lowres")`
-   - Orçamento de triângulos, faces planas ou bordas → `reprocess_model(job_id, target_tris=..., flat=..., silhouette_refine=...)` (`silhouette_refine=True` é o padrão em modelos de imagem: ajusta o contorno da malha no plano da câmera sem deformar profundidade)
-   - Falha transitória → `get_model(job_id)` para ler o estágio e `retry_job(job_id)`
-6. **Exportar:**
-   - `export_model(job_id, output_path, fmt="roblox"|"godot"|"fbx_lod"|"unreal"|"glb"|"stl"|...)`
+Abaixo de uns 10 mil triângulos, confira cabelo e alças no Pixal3D. Cobra: peça a imagem esticada em S vista em 3/4; enrolada vira uma massa só.
 
----
+## 5. Custo, fila e entrega
 
-## Fluxo equivalente pela CLI (`3de`)
+- Grátis: forma, textura, esqueleto, estilo, limpeza, triângulos e variações de modelo feito de imagem.
+- Pago: imagem nova ou editada, `geometrico`, `ai_back`, e a IA de visão que refina esqueletos quando configurada (`ai_rig=False` dispensa). O resultado informa o que gastou em `paid_ai`; conte ao usuário.
+- Um job por vez na GPU: cerca de 2–3 min no motor padrão, 2–8 min no Pixal3D. Com `still_running: true`, chame `wait_job`. Falhou: leia `get_model` e use `retry_job`.
+- Entrega: `export_model(job_id, output_path, fmt="roblox"|"godot"|"fbx_lod"|"unreal"|"glb"|"stl")`.
+- `delete_model`, `delete_project` e `cancel_job` só com pedido explícito.
 
-Como chamar no Windows: `3de <comando>` (PowerShell/cmd), `3de.cmd <comando>` (Git Bash) ou `python <pasta>/cli/3de.py <comando>`. Use `--json` para saída estruturada.
+## Sem MCP: CLI `3de`
 
-1. `3de status` (ou `3de up` se o servidor estiver parado).
-2. `3de projects` / `3de project-new "Nome" --target roblox [--visual geometrico] [--rig]` / `3de project-update <proj> --visual ...`.
-   - Motor 3D: `--engine auto|hunyuan|pixal3d` em `create`, `project-new` e `project-update`.
-3. `3de fetch <url>` e confira as imagens baixadas com `Read`.
-4. `3de create --ref img1.png --prompt "..." -p <proj> --visual jogo --wait`
-   - Para objeto duro: `3de create --visual geometrico --prompt "..." -p <proj> --wait` (não precisa `--text-only`).
-   - Para imagem já recortada / malha `.glb`: `3de create arquivo.png --direct -p <proj> --wait`.
-   - Para várias vistas do mesmo objeto (ex. pasta com vários PNGs): `3de create --view img1.png --view img2.png ... --visual lowpoly -p <proj> --wait` (ou `--view front:f.png --view right:r.png ...`).
-5. `3de look <id>` → salva o render em 4 vistas, a imagem base e as poses; **abra o render com `Read`** antes de entregar.
-6. Ajustes diretos (preferíveis ao `3de chat`):
-   - `3de clean <id> [--box x0,y0,x1,y1] --wait`
-   - `3de retexture <id> [--description "..."] [--focus x0,y0,x1,y1] [--ai-back] [--sheet-paint|--no-sheet-paint] --wait`
-   - `3de edit <id> "english instruction" --wait`
-   - `3de rig <id> [--rig-type auto|humanoid|bird|quadruped|serpent] [--no-ai-rig] [--arm-lift low] [--region x0,y0,x1,y1:not_arms] --wait`
-   - `3de stylize <id> <psx|pixel|lowres|none> [--pixels N] [--colors N] [--dither] --wait`
-   - `3de reprocess <id> <tris> [--flat] [--silhouette-refine|--no-silhouette-refine] --wait`
-   - `3de quality <id> --detail alto [--candidates 3] --wait` / `3de variation <id> [--candidates 3] [--engine pixal3d|hunyuan] --wait`
-7. `3de get <id> --fmt roblox --out <pasta>`
+No Windows: `3de <comando>` (PowerShell/cmd) ou `3de.cmd <comando>` (Git Bash); se não estiver no PATH, `python "<pasta-do-3dengine>/cli/3de.py" <comando>`. `--json` dá saída estruturada. Para ligar o MCP em outra IA: `3de mcp-config`.
 
-## Regras de segurança e fila
+```text
+3de status                                      # e 3de up se estiver parado
+3de create desenho.png -p <proj> --kind character --visual jogo --wait    # a imagem como é (grátis)
+3de create --view front:f.png --view back:b.png -p <proj> --wait          # várias vistas
+3de create --ref a.png --prompt "..." -p <proj> --wait                    # redesenho pela IA de imagem (paga)
+3de look <id>                                   # salva os renders; abra e confira antes de entregar
+3de variation <id> --count 3 --no-rig --wait    # várias sementes para escolher
+3de compare <id> <id> [...]                     # renders lado a lado
+3de clean <id> [--box x0,y0,x1,y1] --wait
+3de rig <id> [--rig-type humanoid] [--no-ai-rig] [--region x0,y0,x1,y1:not_arms] --wait
+3de stylize <id> psx --wait
+3de reprocess <id> 6000 --wait
+3de retexture <id> --description "..." --wait
+3de edit <id> "english instruction" --wait      # paga
+3de quality <id> --detail alto --wait           # só motor padrão
+3de get <id> --fmt roblox --out <pasta>
+3de fetch <url>                                 # baixa uma referência
+```
 
-- A GPU processa **um job por vez** (2 a 10 min por criação completa); evite disparar vários criações pesadas em paralelo sem necessidade.
-- `delete_model` / `delete_project` / `cancel_job` (`3de delete --yes`, `3de cancel`) só com pedido explícito do usuário.
-- Referências da web guiam forma e material: para assets originais, combine referências e descreva no prompt o que muda.
+`--engine auto|hunyuan|pixal3d` em `create`, `variation`, `project-new` e `project-update`.

@@ -12,9 +12,10 @@ import httpx
 import pytest
 from PIL import Image as PILImage
 
+from app.config import code_fingerprint
 from app.core.pipeline import Pipeline, Stage
 from app.main import Harness, create_app
-from app.mcp_server import create_mcp_server
+from app.mcp_server import INSTRUCTIONS_LIMIT, _paid_ai, create_mcp_server
 from test_queue_api import TEST_PIPELINES, dummy_spec, png_bytes, stage
 
 MCP_PIPES = dict(TEST_PIPELINES)
@@ -96,6 +97,7 @@ async def test_mcp_catalog_has_documented_tools_resources_and_prompts(mcp_env):
         "stylize_model",
         "reprocess_model",
         "regenerate_model",
+        "compare_models",
         "export_model",
         "rename_model",
         "retry_job",
@@ -117,6 +119,85 @@ async def test_mcp_catalog_has_documented_tools_resources_and_prompts(mcp_env):
     assert {"create_game_asset", "fix_3d_model"} <= {p.name for p in prompts}
     assert "geometrico" in (mcp.instructions or "")
     assert "inspect_model" in (mcp.instructions or "")
+    # Claude Code cuts server instructions at 4096 characters: whatever comes after is never read
+    assert len(mcp.instructions or "") <= INSTRUCTIONS_LIMIT
+
+
+def test_paid_ai_is_read_from_the_stages_that_ran():
+    def job(*stages):
+        return {"result": {"stages": [{"worker": w, "outcome": "ok", "data": d} for w, d in stages]}}
+
+    assert _paid_ai(job(("bg_remove", {}), ("pixal3d_gen", {}), ("rig_blender", {"vision_calls": 0}))) == []
+    assert len(_paid_ai(job(("ai_image", {}), ("texture_faces", {"ai_calls": 3})))) == 2
+    assert _paid_ai(job(("rig_blender", {"vision_calls": 1}))) == ["vision AI: refined the skeleton"]
+    assert _paid_ai({}) == []
+
+
+@pytest.mark.anyio
+async def test_mcp_picture_as_is_variations_and_comparison(mcp_env):
+    mcp, h, app, tmp_path = mcp_env
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
+            await c.put("/api/settings", json={"image": {"provider": "openai", "api_key": "sk-test-1234"}})
+            status = json.loads((await mcp.call_tool("get_status", {"auto_start": False})).content[0].text)
+            assert status["warnings"] == []
+            running = h.code
+            h.code = "an-older-server"
+            status = json.loads((await mcp.call_tool("get_status", {"auto_start": False})).content[0].text)
+            assert "restart" in status["warnings"][0]
+            h.code = running
+
+            proj = json.loads((await mcp.call_tool("create_project", {"name": "Hard", "target": "free"})).content[0].text)
+            await mcp.call_tool("update_project", {"project": proj["id"], "visual": "geometrico"})
+            picture = tmp_path / "rabbit.png"
+            picture.write_bytes(_rgb_png())
+
+            # `image` is the picture as it is: even a geometrico project must not turn it into a paid redraw
+            made = await mcp.call_tool("create_model", {"image": str(picture), "project": proj["id"],
+                                                        "wait": True, "wait_timeout_s": 30})
+            summary = json.loads(made.content[0].text)
+            assert summary["status"] == "done" and "paid_ai" not in summary
+            job = h.store.get(summary["id"])
+            assert not job["pipeline"].startswith(("geo_", "ref_", "edit_"))
+            assert not job["params"].get("paint") and not job["params"].get("ai_back")
+            assert "geometrico" in made.content[-1].text
+
+            for bad in ({"reference_images": [str(picture)]}, {"visual": "geometrico"}):
+                with pytest.raises(Exception, match="image"):
+                    await mcp.call_tool("create_model", {"image": str(picture), "project": proj["id"], **bad})
+
+            # several seeds at once, one sheet
+            several = await mcp.call_tool("regenerate_model", {"job_id": job["id"], "count": 2, "rig": False,
+                                                               "wait": True, "wait_timeout_s": 60})
+            rows = json.loads(several.content[0].text)["models"]
+            assert len(rows) == 2 and len({r["id"] for r in rows}) == 2 and len({r["seed"] for r in rows}) == 2
+            assert all(r["status"] == "done" for r in rows)
+            with pytest.raises(Exception, match="variation"):
+                await mcp.call_tool("regenerate_model", {"job_id": job["id"], "mode": "quality", "count": 2})
+
+            # with renders on disk (no Blender needed) the sheet has one row per model
+            for k, row in enumerate(rows):
+                jdir = h.queue.job_dir(row["id"])
+                (jdir / "model.glb").write_bytes(b"glTF-binary-content")
+                (jdir / "render").mkdir(parents=True, exist_ok=True)
+                (jdir / "render" / "views.png").write_bytes(_rgb_png((40 * k, 90, 90), (512, 128)))
+                (jdir / "render" / "closeup.png").write_bytes(_rgb_png((90, 40 * k, 90), (256, 128)))
+                record = h.store.get(row["id"])
+                h.store.update(row["id"], result={**record["result"], "model_url": f"/files/{row['id']}/model.glb",
+                                                  "thumb_url": f"/files/{row['id']}/thumb.jpg"})
+            compared = await mcp.call_tool("compare_models", {"job_ids": [r["id"] for r in rows]})
+            sheets = [b for b in compared.content if b.type == "image"]
+            assert len(sheets) == 1
+            import base64
+
+            with PILImage.open(io.BytesIO(base64.b64decode(sheets[0].data))) as im:
+                assert im.width == 512 and im.height == 2 * (128 + 26)
+
+            close = await mcp.call_tool("inspect_model", {"job_id": rows[0]["id"], "include_closeup": True,
+                                                          "include_base_image": False})
+            assert sum(b.type == "image" for b in close.content) == 2  # four views + close-up
+            r = await c.get(f"/api/jobs/{rows[0]['id']}/render?part=everything")
+            assert r.status_code == 422
 
 
 @pytest.mark.anyio
@@ -330,13 +411,63 @@ async def test_mcp_inspect_returns_annotated_images_and_direct_actions_work(mcp_
         assert del_proj["deleted"] == idle_proj["id"]
 
 
-def test_cli_direct_actions_and_mcp_config(monkeypatch, capsys, tmp_path):
+def _load_cli():
     cli_path = Path(__file__).resolve().parents[2] / "cli" / "3de.py"
     spec = importlib.util.spec_from_file_location("cli_3de", cli_path)
     assert spec and spec.loader
     cli = importlib.util.module_from_spec(spec)
     sys.modules["cli_3de"] = cli
     spec.loader.exec_module(cli)
+    return cli
+
+
+def test_cli_picture_as_is_variations_and_skill_install(monkeypatch, capsys, tmp_path):
+    cli = _load_cli()
+    assert cli.code_fingerprint() == code_fingerprint()  # `3de status` compares it with the running server's
+
+    # the skill is installed with this folder's path, and a different earlier copy is kept
+    skill = tmp_path / "3dengine" / "SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text("old skill", encoding="utf-8")
+    assert cli.main(["install-skill", "--dir", str(tmp_path)]) == 0
+    text = skill.read_text(encoding="utf-8")
+    assert "create_model(image=" in text and str(cli.ROOT) in text and "<pasta-do-3dengine>" not in text
+    assert [f.read_text(encoding="utf-8") for f in skill.parent.glob("*.bak")] == ["old skill"]
+
+    # a picture used as it is never becomes a paid redraw because the project is "geometrico"
+    sent: list[bytes] = []
+
+    def fake_api(method: str, path: str, payload: dict | None = None, timeout: float = 120):
+        if path == "/api/projects":
+            return [{"id": "p1", "name": "Hard", "updated_at": 1, "settings": {"paint": "faces", "ai_back": True, "texture_size": 1024}}]
+        if method == "POST":
+            sent.append(json.dumps(payload).encode())
+            return {"id": f"v{len(sent)}", "status": "queued"}
+        return {"id": path.rsplit("/", 1)[-1], "status": "done", "params": {"seed": 7}, "result": {}}
+
+    def fake_request(method: str, path: str, body: bytes | None = None, ctype: str | None = None, timeout: float = 120):
+        sent.append(body or b"")
+        return json.dumps({"id": "j1", "status": "queued"}).encode(), {}
+
+    monkeypatch.setattr(cli, "api", fake_api)
+    monkeypatch.setattr(cli, "request", fake_request)
+    monkeypatch.setattr(cli, "download", lambda url, dest, timeout=600: dest)
+    picture = tmp_path / "hero.png"
+    picture.write_bytes(_rgb_png())
+    assert cli.main(["create", str(picture)]) == 0
+    assert b'name="paint"' not in sent[-1] and b'name="ai_back"\r\n\r\nfalse' in sent[-1]
+    assert cli.main(["create", str(picture), "--visual", "geometrico"]) == 2
+
+    sent.clear()
+    capsys.readouterr()
+    assert cli.main(["variation", "j1", "--count", "2", "--no-rig", "--wait"]) == 0
+    assert [json.loads(b) for b in sent] == [{"rig": False}] * 2
+    assert "A  v1" in capsys.readouterr().out
+    assert cli.main(["compare", "v1", "v2", "--out", str(tmp_path / "cmp")]) == 0
+
+
+def test_cli_direct_actions_and_mcp_config(monkeypatch, capsys, tmp_path):
+    cli = _load_cli()
 
     # mcp-config prints valid JSON pointing to 3de-mcp.cmd
     assert cli.main(["mcp-config"]) == 0

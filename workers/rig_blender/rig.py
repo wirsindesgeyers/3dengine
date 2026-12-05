@@ -99,6 +99,9 @@ def _import_body():
     return body
 
 
+VISION_CALLS: list[bool] = []  # every paid request, also one whose answer a retry later dropped
+
+
 def _run_vision_rig(ctx: RigContext, cam):
     req = str(ctx.params.get("rig_type") or "auto").lower()
     preset = str(ctx.params.get("preset") or "").lower()
@@ -118,6 +121,7 @@ def _run_vision_rig(ctx: RigContext, cam):
             cam, ctx, ctx.SMAP["y0"], ctx.SMAP["y1"], ctx.SMAP["z0"], ctx.SMAP["z1"], 90.0,
             "SIDE u=Y(front->back) v=Z", ctx.out + ".vside.png", size=512,
         )
+        VISION_CALLS.append(True)
         res = vision_rig.analyze_rig_with_vision(
             front_bytes, side_bytes,
             requested_rig_type=req, preset=preset,
@@ -386,6 +390,7 @@ def main() -> None:
                     "bleed_pct": q1.get("bleed_pct"),
                 }
 
+    final["vision_calls"] = len(VISION_CALLS)
     print("RIG_RESULT " + json.dumps(final), flush=True)
 
 

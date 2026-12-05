@@ -73,6 +73,18 @@ export const lookOf = (f: LookKey): string =>
 export const lookLabel = (f: LookKey) =>
   LOOKS.find((l) => l.id === lookOf(f))?.label ?? "Personalizado";
 
+export const ENGINES = [
+  { value: "auto", label: "Auto" },
+  { value: "hunyuan", label: "Padrão" },
+  { value: "pixal3d", label: "Pixal3D" },
+] as const;
+
+export const ENGINE_HINT: Record<string, string> = {
+  auto: "Pixal3D para personagem e criatura com textura; o resto no motor padrão.",
+  hunyuan: "Mais rápido (2–3 min). Melhor em objeto chapado, embalagem, texto e rótulo.",
+  pixal3d: "Melhor em rosto, cabelo, lados e costas. Leva 3–8 min e pinta a frente com a sua imagem.",
+};
+
 export const WEIGHTS = [
   { value: 3000, label: "3 mil" },
   { value: 10000, label: "10 mil" },

@@ -59,6 +59,9 @@ TEX_STYLES = ("none", "psx", "pixel", "lowres")
 KINDS = ("character", "creature", "object", "lowpoly", "roblox", "print3d")
 RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent")
 MAX_FETCH_MB = 25
+ENGINES = ("auto", "hunyuan", "pixal3d")
+ENGINE_HELP = ("motor 3D: auto (Pixal3D para personagem/criatura com textura, se instalado), hunyuan (padrão), "
+               "pixal3d (melhor em rosto, lados e costas; pior em objeto chapado e texto; 3-8 min)")
 DETAIL = {"normal": 256, "medio": 320, "alto": 380}  # octree resolution of the shape model
 # one visual choice sets texture, retro style, weight, faceting and shape detail together
 # (mirrors backend/app/projects.py LOOKS)
@@ -221,6 +224,8 @@ def job_summary(j: dict) -> str:
     if j.get("project_id"):
         lines.append(f'  projeto: {j["project_id"]}')
     p = j.get("params") or {}
+    if p.get("engine") == "pixal3d":
+        lines.append("  motor: Pixal3D")
     if p.get("parent_job") or p.get("source_job"):
         lines.append(f'  veio de: {p.get("parent_job") or p.get("source_job")}')
     if j.get("error"):
@@ -326,6 +331,8 @@ def cmd_status(args) -> int:
     lines = [f"servidor: {BASE} (no ar)",
              f'GPU: {s.get("gpu") or "?"}' + (f' · VRAM {s["vram_used_mb"]}/{s["vram_total_mb"]} MB' if s.get("vram_total_mb") else ""),
              f'IA de conversa: {"ok" if st.get("llm") else "não configurada"} · IA de imagem: {"ok" if st.get("image") else "não configurada (criar por texto não funciona)"} · Blender: {"ok" if st.get("blender") else "não achado"}']
+    p3d = st.get("pixal3d") or {}
+    lines.append("Pixal3D (segundo motor): " + ("instalado em " + p3d["path"] if p3d.get("available") else "não instalado (docs/PIXAL3D.md)"))
     lines += [f"rodando: {job_line(j)}" for j in running] or ["rodando: nada"]
     if queued:
         lines.append(f"na fila: {len(queued)}")
@@ -445,6 +452,8 @@ def cmd_project_new(args) -> int:
         settings["look"] = args.visual
     if args.texture_style:
         settings["texture_style"] = "" if args.texture_style == "none" else args.texture_style
+    if args.engine:
+        settings["engine"] = args.engine
     p = api("POST", "/api/projects", {"name": args.name, "settings": settings})
     out(args, p, f'projeto criado: {p["id"]}  {p["name"]} ({p["settings"]["target"]})')
     return 0
@@ -478,6 +487,8 @@ def cmd_project_update(args) -> int:
         settings["candidates"] = args.candidates
     if args.silhouette_refine is not None:
         settings["silhouette_refine"] = args.silhouette_refine
+    if args.engine:
+        settings["engine"] = args.engine
     if settings:
         body["settings"] = settings
     if not body:
@@ -641,6 +652,12 @@ def cmd_create(args) -> int:
         fields["candidates"] = args.candidates
     if args.silhouette_refine is not None:
         fields["silhouette_refine"] = args.silhouette_refine
+    if getattr(args, "engine", None):
+        fields["engine"] = args.engine
+    elif fields.get("engine") == "pixal3d" and (
+        not fields["texture"] or fields.get("paint") or raw_views or any(f.suffix.lower() in MESH_EXTS for _, f in files)
+    ):
+        fields["engine"] = "auto"  # a project default that this creation cannot use
     if not fields["texture"]:
         fields.pop("texture_style", None)
         fields["ai_back"] = False
@@ -832,6 +849,8 @@ def cmd_variation(args) -> int:
     body: dict = {}
     if args.candidates is not None:
         body["candidates"] = args.candidates
+    if args.engine:
+        body["engine"] = args.engine
     return _run_action(args, "variation", body)
 
 
@@ -903,6 +922,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="visual padrão: realista, jogo, psx, lowpoly, geometrico (objetos duros, pintado por face), pixel, forma")
     p.add_argument("--texture-style", choices=TEX_STYLES)
     tristate(p, "rig", "esqueleto para animar")
+    p.add_argument("--engine", choices=ENGINES, help=ENGINE_HELP)
 
     p = add("project-update", cmd_project_update, "atualiza ajustes padrão de um projeto")
     p.add_argument("project", nargs="?", help="id ou nome do projeto (padrão: o usado por último)")
@@ -918,6 +938,7 @@ def main(argv: list[str] | None = None) -> int:
     tristate(p, "silhouette-refine", "ajustar contorno da malha à silhueta da imagem (padrão: ligada)")
     tristate(p, "rig", "esqueleto para animar")
     tristate(p, "ai-back", "costas desenhadas por IA")
+    p.add_argument("--engine", choices=ENGINES, help=ENGINE_HELP)
 
     p = add("jobs", cmd_jobs, "lista os modelos recentes")
     p.add_argument("-p", "--project")
@@ -960,6 +981,7 @@ def main(argv: list[str] | None = None) -> int:
     tristate(p, "silhouette-refine", "ajustar contorno da malha à silhueta da imagem (padrão: ligada)")
     tristate(p, "rig", "esqueleto para animar")
     tristate(p, "flat", "visual facetado")
+    p.add_argument("--engine", choices=ENGINES, help=ENGINE_HELP)
     waiting(p)
 
     p = add("wait", cmd_wait, "acompanha um job até terminar")
@@ -1042,6 +1064,7 @@ def main(argv: list[str] | None = None) -> int:
     p = add("variation", cmd_variation, "gera outra semente a partir da mesma imagem")
     p.add_argument("job")
     p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8)")
+    p.add_argument("--engine", choices=ENGINES[1:], help="refazer no outro motor (padrão: o do modelo)")
     waiting(p)
 
     p = add("mcp-config", cmd_mcp_config, "mostra a configuração pronta para ligar o MCP em IAs")

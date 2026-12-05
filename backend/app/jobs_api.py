@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse
 from . import chat as chatmod
 from . import settings as settingsmod
 from .config import IMAGE_EXTS, MAX_UPLOAD_MB, MESH_EXTS, WORKERS_DIR
+from .core import pixal3d
 from .core.pipeline import choose_pipeline, image_has_transparency
 from .core.queue import PRIORITY_BATCH, PRIORITY_INTERACTIVE, new_job_id
 
@@ -138,7 +139,27 @@ def register(app: FastAPI, h) -> None:  # h: Harness
     INHERIT = ("flat", "seed", "candidates", "silhouette_refine", "texture_size", "preset", "description", "prompt",
                "source_name", "target_tris", "height_m", "octree_resolution", "focus_box", "reference_strength",
                "reference_colors", "delight", "remove_bg", "style", "ai_back", "sheet_paint", "regions", "arm_lift",
-               "rig_type", "ai_rig", "texture_style", "paint", "refs", "views", "view_labels")
+               "rig_type", "ai_rig", "texture_style", "paint", "refs", "views", "view_labels", "engine")
+
+    def made_by_pixal3d(src: dict, depth: int = 0) -> bool:
+        if any(s["worker"].startswith("pixal3d") for s in (src.get("result") or {}).get("stages", [])):
+            return True
+        parent = (src.get("params") or {}).get("source_job")
+        if parent and depth < 10:
+            pj = h.store.get(parent)
+            return bool(pj) and made_by_pixal3d(pj, depth + 1)
+        return False
+
+    def pick_engine(requested: str | None, **facts) -> str:
+        """The engine a new model really uses (core/pixal3d.resolve_engine); 422 when it cannot."""
+        st = pixal3d.status(settingsmod.load(h.storage_dir))
+        try:
+            engine = pixal3d.resolve_engine(requested, available=st["available"], **facts)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from None
+        if engine == "pixal3d" and not st["available"]:
+            raise HTTPException(422, pixal3d.unavailable_message(st))
+        return engine
 
     def painted_by_faces(src: dict) -> bool:
         sp = src.get("params") or {}
@@ -201,6 +222,9 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 "novo esqueleto" if again else "esqueleto")
             return submit_derived(src, "rig_existing", label, extra, image=img, seed_from="unrigged" if again else "final")
         if action in ("texture", "retexture"):
+            if made_by_pixal3d(src):
+                raise HTTPException(422, "o Pixal3D gera forma e cor juntas, sem repintura: faça uma variação "
+                                         "(nova semente) ou uma variação com engine=hunyuan")
             if img is None:
                 raise HTTPException(422, "só dá para texturizar modelos gerados a partir de uma imagem")
             if p.get("texture_size") not in (None, 1024, 2048):
@@ -239,11 +263,19 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             if img is None and not has_views:
                 raise HTTPException(422, "este modelo não veio de uma imagem")
             alpha = image_has_transparency(img) if img is not None else True
+            p3d = made_by_pixal3d(src)
+            requested = p.get("engine") or ("pixal3d" if p3d else "hunyuan")
+            textured = p3d or requested == "pixal3d" or is_textured(src)  # Pixal3D models always are
+            engine = pick_engine(requested, texture=textured, preset=sp.get("preset") or "",
+                                 paint=sp.get("paint") or "", has_views=has_views,
+                                 cut_out_possible=alpha or sp.get("remove_bg", "auto") != "never")
+            if engine == "pixal3d" and p3d and action == "quality":
+                raise HTTPException(422, "o Pixal3D já gera no detalhe máximo: use variação ou refaça os triângulos")
             if painted_by_faces(src) and not has_views:
                 need_image_ai()
             pipe = choose_pipeline(img.name if img is not None else None, alpha, sp.get("remove_bg", "auto"),
-                                   texture=is_textured(src), rig=bool(rig), paint=sp.get("paint") or "",
-                                   has_views=has_views)
+                                   texture=textured, rig=bool(rig),
+                                   paint=sp.get("paint") or "", has_views=has_views, engine=engine)
             octree = p.get("octree_resolution") or 380
             if action == "quality" and octree not in (256, 320, 380):
                 raise HTTPException(422, "octree_resolution deve ser 256, 320 ou 380")
@@ -253,21 +285,31 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 if not isinstance(c, int) or isinstance(c, bool) or not 1 <= c <= 8:
                     raise HTTPException(422, "candidates deve estar entre 1 e 8")
                 extra["candidates"] = c
+            extra["engine"] = engine
             return submit_derived(src, pipe, "variação" if action == "variation" else "mais detalhe", extra,
                                   image=img, seed_from=None)
         if action == "reprocess":
-            if not has_shape(src):
+            p3d = made_by_pixal3d(src)
+            if not p3d and not has_shape(src):
                 raise HTTPException(422, "só modelos gerados aqui podem ser refeitos")
             tris = int(p.get("target_tris") or (src.get("params") or {}).get("target_tris") or 20000)
             if not 200 <= tris <= 500_000:
                 raise HTTPException(422, "target_tris fora da faixa 200–500000")
+            extra = {"target_tris": tris, "flat": bool(p.get("flat", (src.get("params") or {}).get("flat", False)))}
+            label = f"{tris // 1000 if tris >= 1000 else tris}{'k' if tris >= 1000 else ''} tris"
+            if p3d:  # its decoded mesh is too large to keep: the same picture and seed are generated again
+                if img is None:
+                    raise HTTPException(422, "este modelo não veio de uma imagem")
+                alpha = image_has_transparency(img)
+                remove_bg = (src.get("params") or {}).get("remove_bg", "auto")
+                pick_engine("pixal3d", texture=True, cut_out_possible=alpha or remove_bg != "never")
+                pipe = choose_pipeline(img.name, alpha, remove_bg, rig=bool(rig), engine="pixal3d")
+                return submit_derived(src, pipe, label, {**extra, "engine": "pixal3d"}, image=img, seed_from=None)
             pipe = ("reprocess_existing" if not is_textured(src) else
                     "reprocess_faces_existing" if painted_by_faces(src) else "reprocess_tex_existing") + rig
-            extra = {"target_tris": tris, "flat": bool(p.get("flat", (src.get("params") or {}).get("flat", False)))}
             if p.get("silhouette_refine") is not None:
                 extra["silhouette_refine"] = bool(p["silhouette_refine"])
-            return submit_derived(src, pipe, f"{tris // 1000 if tris >= 1000 else tris}{'k' if tris >= 1000 else ''} tris",
-                                  extra, image=img, seed_from="shape")
+            return submit_derived(src, pipe, label, extra, image=img, seed_from="shape")
         if action == "stylize":
             if not is_textured(src):
                 raise HTTPException(422, "este modelo não tem textura: pinte ele primeiro")
@@ -291,7 +333,11 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             instr = str(p.get("instruction") or "").strip()
             if not instr:
                 raise HTTPException(422, "diga o que mudar")
-            pipe = "edit_to_3d_faces" if painted_by_faces(src) else "edit_to_3d_tex"
+            if made_by_pixal3d(src):
+                pick_engine("pixal3d", texture=True)
+                pipe = "edit_to_p3d"
+            else:
+                pipe = "edit_to_3d_faces" if painted_by_faces(src) else "edit_to_3d_tex"
             return submit_derived(src, pipe + rig, "edição", {"prompt": instr, "edit_from": "@input"},
                                   image=img, seed_from=None, drop=("focus_box",))
         raise HTTPException(422, f"ação desconhecida: {action}")
@@ -366,13 +412,15 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         texture_style: str | None = Form(None),
         guide: bool = Form(False),
         paint: str = Form(""),
+        engine: str = Form("auto"),
         refs: list[UploadFile] | None = File(None),
         views: list[UploadFile] | None = File(None),
         view_labels: str | None = Form(None),
     ) -> dict:
         """guide=true: `file` (and up to 3 more `refs`) are reference pictures; the image AI draws
         a clean front view from them and `prompt`, and that picture becomes the 3D model.
-        views: multiple user pictures from different angles of the same object (classified and projected directly)."""
+        views: multiple user pictures from different angles of the same object (classified and projected directly).
+        engine: auto (Pixal3D for textured characters/creatures when installed) | hunyuan | pixal3d."""
         prompt = (prompt or "").strip()
         refs = [r for r in (refs or []) if r is not None and r.filename]
         views_up = [v for v in (views or []) if v is not None and v.filename]
@@ -496,8 +544,15 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         try:
             has_alpha = has_file and ext in IMAGE_EXTS and image_has_transparency(jdir / input_name)
             tex_style = chatmod.clean_style(texture_style) if texture else None
+            engine_used = pick_engine(engine, texture=texture, preset=preset, paint=paint, has_views=bool(view_entries),
+                                      mesh_input=has_file and ext in MESH_EXTS,
+                                      cut_out_possible=not has_file or guide or has_alpha or remove_bg != "never")
             pipeline = styled(choose_pipeline(name or None, has_alpha, remove_bg, texture=texture, rig=rig, style=bool(tex_style),
-                                              guided=guide, paint=paint, geo_image=True, has_views=bool(view_entries)))
+                                              guided=guide, paint=paint, geo_image=True, has_views=bool(view_entries),
+                                              engine=engine_used))
+        except HTTPException:
+            shutil.rmtree(jdir, ignore_errors=True)
+            raise
         except Exception as e:
             shutil.rmtree(jdir, ignore_errors=True)
             raise HTTPException(422, f"não consegui ler o arquivo: {e}") from e
@@ -518,6 +573,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             "description": (description or "").strip()[:2000] or None,
             "delight": delight,
             "ai_back": ai_back or None,
+            "engine": engine_used,
         }
         if tex_style:
             params["texture_style"] = tex_style
@@ -713,8 +769,12 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         tex_style = chatmod.clean_style(cp.get("texture_style")) if cp["texture"] else None
         if cp.get("paint") == "faces":
             need_image_ai()
+        wanted = cp.get("engine") or "auto"
+        if wanted == "pixal3d" and (not cp["texture"] or cp.get("paint")):
+            wanted = "hunyuan"  # a project default that this visual cannot use
+        engine = pick_engine(wanted, texture=cp["texture"], preset=cp["preset"], paint=cp.get("paint") or "")
         pipeline = styled(choose_pipeline(None, False, "auto", texture=cp["texture"], rig=cp["rig"], style=bool(tex_style),
-                                          paint=cp.get("paint") or ""))
+                                          paint=cp.get("paint") or "", engine=engine))
         job_id = new_job_id()
         q.job_dir(job_id).mkdir(parents=True)
         params = {k: v for k, v in {
@@ -726,6 +786,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             "prompt": prompt[:2000], "style": cp["style"], "reference_colors": cp["reference_colors"],
             "texture_style": tex_style, "paint": cp.get("paint") or None,
             "sheet_paint": True if (cp.get("paint") == "faces" and cp["texture"]) else None,
+            "engine": engine,
         }.items() if v is not None or k == "height_m"}
         return q.submit(job_id, pipeline, params, input_name=None, title=(title or prompt[:60])[:120],
                         priority=PRIORITY_INTERACTIVE, project_id=project["id"])
@@ -752,7 +813,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
 
             allowed = {k: v for k, v in step_par.items()
                        if k in ("target", "look", "style", "rig", "texture_size", "target_tris", "flat",
-                                "kind", "ai_back", "texture_style")}
+                                "kind", "ai_back", "texture_style", "engine")}
             p2 = h.store.update_project(project["id"], settings=clean_settings(allowed, project["settings"]))
             h.bus.publish({"type": "project", "project": p2})
             return None, None, p2

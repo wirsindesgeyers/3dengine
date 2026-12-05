@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CreateJobOptions } from "../../lib/api";
 import { bodyMapUrl } from "../../lib/api";
-import { WEIGHTS, fmtTris, lookLabel } from "../../lib/presets";
+import { ENGINES, ENGINE_HINT, WEIGHTS, fmtTris, lookLabel } from "../../lib/presets";
 import { useStore } from "../../lib/store";
-import type { Job, Paint, Project, TextureStyle } from "../../lib/types";
+import type { Engine, Job, Paint, Project, TextureStyle } from "../../lib/types";
 import BoxPicker, { type Box } from "../../ui/BoxPicker";
 import { Disclosure } from "../../ui/Controls";
 import { IconArrowUp, IconImage, IconPaperclip, IconSliders, IconTarget, IconX } from "../../ui/icons";
@@ -38,6 +38,7 @@ export interface CreateOpts {
   paint: Paint;
   candidates: number;
   silhouette_refine: boolean;
+  engine: Engine;
 }
 
 export const optsOf = (p: Project): CreateOpts => ({
@@ -58,6 +59,7 @@ export const optsOf = (p: Project): CreateOpts => ({
   paint: p.settings.paint ?? "",
   candidates: p.settings.candidates ?? 1,
   silhouette_refine: p.settings.silhouette_refine ?? true,
+  engine: p.settings.engine ?? "auto",
 });
 
 /** The form fields of POST /api/jobs for one file (or a text prompt when `file` is null). */
@@ -85,6 +87,8 @@ export function createOptions(o: CreateOpts, p: Project, file: File | null, extr
     style: p.settings.style || undefined,
     texture_style: textured && o.texture_style ? o.texture_style : undefined,
     paint: o.paint || undefined,
+    // Pixal3D always paints from one picture: a mesh, an untextured or a per-face creation cannot use it
+    engine: o.engine === "pixal3d" && (!textured || o.paint) ? "auto" : o.engine,
     project_id: p.id,
     ...extra,
   };
@@ -111,6 +115,7 @@ export default function Composer({ project, job, sending, onSend }: {
   const select = useStore((s) => s.select);
   const showToast = useStore((s) => s.showToast);
   const imageAI = useStore((s) => !!s.settings?.status.image);
+  const pixal3d = useStore((s) => !!s.settings?.status.pixal3d?.available);
   const [text, setText] = useState("");
   const [files, setFiles] = useState<Attachment[]>([]);
   const [multiMode, setMultiMode] = useState<"views" | "refs" | "batch">("views");
@@ -254,7 +259,8 @@ export default function Composer({ project, job, sending, onSend }: {
         ? "Peça uma mudança: deixa mais leve, a capa estica quando ele mexe o braço…"
         : "Dá para pedir mudanças quando ficar pronto";
 
-  const summary = [lookLabel(opts), fmtTris(opts.target_tris), opts.rig && "esqueleto"].filter(Boolean).join(" · ");
+  const summary = [lookLabel(opts), fmtTris(opts.target_tris), opts.rig && "esqueleto", opts.engine === "pixal3d" && "Pixal3D"]
+    .filter(Boolean).join(" · ");
   const textured = opts.texture_size > 0;
 
   return (
@@ -279,6 +285,14 @@ export default function Composer({ project, job, sending, onSend }: {
           <Row label="Tipo">
             <KindPicker value={opts.kind} onPick={(kind, rig) => setOpts({ ...opts, kind, ...(rig === null ? {} : { rig }) })} />
           </Row>
+          {pixal3d && textured && opts.paint !== "faces" && (
+            <>
+              <Row label="Motor">
+                <Seg value={opts.engine} options={ENGINES} onChange={(v) => setOpts({ ...opts, engine: v })} />
+              </Row>
+              <p className="hint">{ENGINE_HINT[opts.engine]}</p>
+            </>
+          )}
           <div className="toggles">
             <Toggle checked={opts.rig} onChange={(v) => setOpts({ ...opts, rig: v })} label="Esqueleto para animar" />
           </div>

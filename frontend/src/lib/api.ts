@@ -50,6 +50,7 @@ export interface CreateJobOptions {
   title?: string;
   texture_style?: string;
   paint?: string;
+  engine?: string;
 }
 
 export function createJob(file: File | null, opts: CreateJobOptions, refs?: File[], views?: File[]): Promise<Job> {

@@ -88,6 +88,7 @@ function Details({ job }: { job: Job }) {
         {m.size_bytes !== undefined && <Fact k="Arquivo" v={`${(m.size_bytes / 1024 / 1024).toFixed(1)} MB`} />}
         {m.dimensions_m && <Fact k="Tamanho" v={`${m.dimensions_m.map((d) => d.toFixed(2)).join(" × ")} m`} />}
         <Fact k="Tempo" v={`${Math.round(job.result!.total_s)} s`} />
+        {job.params.engine === "pixal3d" && <Fact k="Motor" v="Pixal3D" />}
         {m.texture_style ? <Fact k="Estilo" v={m.texture_style} /> : m.texture_size && <Fact k="Textura" v={`${m.texture_size} px`} />}
         {m.shape_selection && (m.shape_selection.candidates ?? 1) > 1 && (
           <Fact k="Forma best-of-N" v={`${m.shape_selection.candidates} candidatas (seed ${m.shape_selection.selected_seed})`} />

@@ -426,6 +426,8 @@ function ActionDock({ job }: { job: Job }) {
   const [flat, setFlat] = useState<boolean>(!!job.params.flat);
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, pop !== null, () => setPop(null));
+  const p3d = job.params.engine === "pixal3d"; // shape and colour come out together: no repaint
+  const pixal3d = useStore((s) => !!s.settings?.status.pixal3d?.available);
 
   useEffect(() => {
     setRigType(String(job.params.rig_type ?? "auto"));
@@ -458,9 +460,9 @@ function ActionDock({ job }: { job: Job }) {
           <IconBone size={15} />
           <span>{rigged ? "Refazer rig" : "Esqueleto"}</span>
         </button>
-        <button className="dock-btn" disabled={busy} aria-expanded={pop === "tex"} onClick={() => setPop(pop === "tex" ? null : "tex")} title="Repintar textura na mesma malha">
+        <button className="dock-btn" disabled={busy} aria-expanded={pop === "tex"} onClick={() => setPop(pop === "tex" ? null : "tex")} title={p3d ? "Gerar outra versão" : "Repintar textura na mesma malha"}>
           <IconBrush size={15} />
-          <span>Repintar</span>
+          <span>{p3d ? "Versões" : "Repintar"}</span>
         </button>
         <button className="dock-btn" disabled={busy} aria-expanded={pop === "style"} onClick={() => setPop(pop === "style" ? null : "style")} title="Aplicar visual retrô PSX ou Pixel">
           <IconCube size={15} />
@@ -494,7 +496,18 @@ function ActionDock({ job }: { job: Job }) {
         </div>
       )}
 
-      {pop === "tex" && (
+      {pop === "tex" && p3d && (
+        <div className="menu dock-pop" role="dialog" aria-label="Outra versão">
+          <b className="dock-title">Outra versão</b>
+          <span className="hint">O Pixal3D gera forma e cor juntas, sem repintura.</span>
+          <div className="dock-row">
+            <button className="btn accent sm" disabled={busy} onClick={() => fire("variation")}>Nova semente</button>
+            <button className="btn sm" disabled={busy} onClick={() => fire("variation", { engine: "hunyuan" })}>No motor padrão</button>
+          </div>
+        </div>
+      )}
+
+      {pop === "tex" && !p3d && (
         <div className="menu dock-pop" role="dialog" aria-label="Repintar textura">
           <b className="dock-title">Repintar textura</b>
           <input className="input" placeholder="ex.: cores mais vivas, rosto nítido" value={texDesc} onChange={(e) => setTexDesc(e.target.value)} />
@@ -506,6 +519,12 @@ function ActionDock({ job }: { job: Job }) {
               {job.params?.paint === "faces" ? "Pintar por folha (1x)" : "Com costas IA"}
             </button>
           </div>
+          {pixal3d && job.params?.paint !== "faces" && (
+            <button className="btn sm ghost" disabled={busy} onClick={() => fire("variation", { engine: "pixal3d" })}
+              title="Refaz forma e cor a partir da mesma imagem (3–8 min)">
+              Gerar de novo com Pixal3D
+            </button>
+          )}
         </div>
       )}
 

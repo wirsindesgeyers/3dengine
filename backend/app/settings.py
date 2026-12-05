@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 
 from .config import STORAGE_DIR, WORKERS_DIR
+from .core import pixal3d
 
 if str(WORKERS_DIR) not in sys.path:
     sys.path.insert(0, str(WORKERS_DIR))
@@ -39,6 +40,7 @@ DEFAULTS: dict = {
     "image": {"provider": "none", "api_key": "", "model": "", "base_url": "", "use_llm_key": True,
               "quality": "medium"},  # OpenAI: low | medium | high (cost per image grows ~4x per step)
     "blender_path": "",
+    "pixal3d_path": "",  # folder of the optional second engine (app/ + venv/, docs/PIXAL3D.md); "" = storage/pixal3d
     "pack": "",  # model pack (app/core/packs.py); "" = not chosen yet -> the tested "standard"
     "setup_done": False,  # first-run setup finished or skipped
     "defaults": {"quality": "standard", "texture": True, "rig": False, "preset": "", "fidelity": "high",
@@ -103,6 +105,7 @@ def public(storage: Path | None = None) -> dict:
         "vision": bool(ai.vision_config(raw)),
         "image": bool(ai.image_config(raw)),
         "blender": blender,
+        "pixal3d": pixal3d.status(s),
     }
     s["catalog"] = {
         "key_providers": list(KEY_PROVIDERS),
@@ -153,8 +156,9 @@ def update(patch: dict, storage: Path | None = None) -> dict:
             cur["pack"] = patch["pack"]
         if "setup_done" in patch:
             cur["setup_done"] = bool(patch["setup_done"])
-        if "blender_path" in patch:
-            cur["blender_path"] = str(patch["blender_path"] or "").strip().strip('"')
+        for key in ("blender_path", "pixal3d_path"):
+            if key in patch:
+                cur[key] = str(patch[key] or "").strip().strip('"')
         if cur["llm"].get("provider") not in LLM_PROVIDERS:
             raise ValueError("provedor de LLM inválido")
         if cur["vision"].get("provider") not in VISION_PROVIDERS:

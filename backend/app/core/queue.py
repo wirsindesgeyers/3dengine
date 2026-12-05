@@ -20,7 +20,7 @@ from typing import Callable
 
 from ..workers.manager import Outcome, WorkerManager, WorkerSpec
 from .db import JobStore
-from . import packs
+from . import packs, pixal3d
 from .events import EventBus
 from .pipeline import PIPELINES, Pipeline
 
@@ -29,7 +29,7 @@ log = logging.getLogger("harness.queue")
 PRIORITY_INTERACTIVE = 1
 PRIORITY_BATCH = 0
 MIN_FREE_DISK_GB = 1.5  # meshes, textures and Blender temp files; below this a job fails before starting
-GPU_WORKERS = ("bg_remove", "shape_hy3d", "texture_hy3d", "texture_faces")
+GPU_WORKERS = ("bg_remove", "shape_hy3d", "texture_hy3d", "texture_faces", "pixal3d_gen", "pixal3d_export")
 
 
 def default_resolve_spec(worker: str) -> WorkerSpec:
@@ -143,14 +143,18 @@ class JobQueue:
         self.bus.publish({"type": "deleted", "job_id": job_id})
         return job
 
+    def _settings(self) -> dict:
+        from .. import settings as settingsmod
+        from ..config import JOBS_DIR, STORAGE_DIR
+
+        return settingsmod.load(STORAGE_DIR if self.jobs_dir == JOBS_DIR else self.jobs_dir.parent)
+
     def _release_local_vram(self) -> None:
         """Unload local Ollama LLM/VLM weights before launching a CUDA 3D stage."""
         try:
             from .. import settings as settingsmod
-            from ..config import JOBS_DIR, STORAGE_DIR
 
-            storage_dir = STORAGE_DIR if self.jobs_dir == JOBS_DIR else self.jobs_dir.parent
-            unloaded = settingsmod.ai.unload_local_models(settingsmod.load(storage_dir))
+            unloaded = settingsmod.ai.unload_local_models(self._settings())
             if unloaded:
                 log.info("released local LLM VRAM before GPU stage: %s", ", ".join(unloaded))
         except Exception:  # noqa: BLE001 — fail-open
@@ -301,8 +305,15 @@ class JobQueue:
                 names = ", ".join(packs.MODELS[m].label for m in missing)
                 return (f"Faltam modelos do pacote {packs.get(pack).label}: {names}. "
                         "Abra Ajustes → Instalação e modelos para baixar.")
+        need_gb = MIN_FREE_DISK_GB
+        if any(s.worker.startswith("pixal3d") for s in pipe.stages):
+            need_gb = pixal3d.MIN_FREE_DISK_GB
+            if self.models_dir:
+                st = pixal3d.status(self._settings())
+                if not st["available"]:
+                    return f"Pixal3D: {pixal3d.unavailable_message(st)}"
         free_gb = shutil.disk_usage(self.jobs_dir).free / 1e9
-        if free_gb < MIN_FREE_DISK_GB:
+        if free_gb < need_gb:
             return (f"Disco quase cheio: {free_gb:.1f} GB livres. Libere espaço (Ajustes → Instalação e modelos → "
                     "Limpar arquivos temporários) e tente de novo.")
         return None
@@ -320,8 +331,9 @@ class JobQueue:
         src = self._collect_history(source_id, hist)
         own = [s for s in src["result"]["stages"] if (s.get("artifacts") or [{}])[0].get("url")]
         final = hist.get(own[-1]["worker"]) if own else None
-        unrigged = hist.get("texture_hy3d") or hist.get("texture_faces") or hist.get("postprocess") or final
-        base = {"post": hist.get("postprocess") or final, "shape": hist.get("shape_hy3d"), "final": final,
+        unrigged = (hist.get("texture_hy3d") or hist.get("texture_faces") or hist.get("pixal3d_export")
+                    or hist.get("postprocess") or final)
+        base = {"post": hist.get("postprocess") or hist.get("pixal3d_export") or final, "shape": hist.get("shape_hy3d"), "final": final,
                 "unrigged": unrigged, "unstyled": hist.get("prestyle") or final}.get(seed_from)
         if not base or not base["path"].exists():
             raise RuntimeError(f"malha do job {source_id} não encontrada no disco")

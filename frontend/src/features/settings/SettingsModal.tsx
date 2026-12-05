@@ -53,6 +53,7 @@ type Draft = {
   vision: ProviderSettings;
   image: ProviderSettings;
   blender_path: string;
+  pixal3d_path: string;
   project_style: string;
 };
 
@@ -526,6 +527,20 @@ export default function SettingsModal() {
                 </div>
                 <TestRow onTest={() => save("blender")} result={tests.blender} disabled={saving} />
               </section>
+
+              <section>
+                <h3>Pixal3D <span className="hint">segundo motor, opcional</span></h3>
+                <p className="hint">Melhor em rosto, lados e costas de personagens. Instalação à parte: docs/PIXAL3D.md.</p>
+                <div className="field">
+                  <label className="label" htmlFor="pixal3d">Pasta da instalação <span className="hint">com app/ e venv/; vazio = storage/pixal3d</span></label>
+                  <input id="pixal3d" className="input" placeholder="C:\pixal3d"
+                    value={draft.pixal3d_path} onChange={(e) => setDraft({ ...draft, pixal3d_path: e.target.value })} />
+                  <div className="hint">
+                    {settings.status.pixal3d?.available ? `Pronto: ${settings.status.pixal3d.path}`
+                      : `Não encontrado (falta: ${settings.status.pixal3d?.missing.join(", ") ?? "?"}).`}
+                  </div>
+                </div>
+              </section>
             </>
           )}
         </div>
@@ -546,6 +561,7 @@ function toDraft(s: Settings): Draft {
     vision: s.vision ? { ...s.vision } : { ...EMPTY_PROV },
     image: { ...s.image },
     blender_path: s.blender_path,
+    pixal3d_path: s.pixal3d_path ?? "",
     project_style: String(s.defaults?.project_style ?? ""),
   };
 }

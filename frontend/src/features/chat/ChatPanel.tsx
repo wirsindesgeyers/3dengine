@@ -84,6 +84,7 @@ export default function ChatPanel({ project }: { project: Project }) {
             createOptions(m.opts, project, m.files[0].file, {
               description: m.text || undefined,
               note: `${m.text ? `${m.text} · ` : ""}${m.files.length} vistas`,
+              engine: "auto", // several views stay on the default engine
             }),
             undefined,
             m.files.map((x) => x.file),

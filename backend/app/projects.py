@@ -12,6 +12,7 @@ import uuid
 from fastapi import Body, FastAPI, HTTPException
 
 from . import chat as chatmod
+from .core.pixal3d import ENGINES
 
 # one visual choice sets the fields that only make sense together (frontend/src/lib/presets.ts LOOKS)
 _PLAIN = {"texture_style": "", "paint": "", "candidates": 1}
@@ -47,7 +48,7 @@ def clean_settings(raw: dict, base: dict | None = None) -> dict:
     if target not in TARGETS:
         raise HTTPException(422, f"destino deve ser um de {', '.join(TARGETS)}")
     out = {"target": target, **TARGETS[target], "style": "", "height_m": None, "ai_back": False, "faithful": True,
-           "silhouette_refine": True, "texture_style": "", "paint": ""}
+           "silhouette_refine": True, "texture_style": "", "paint": "", "engine": "auto"}
     out.update({k: v for k, v in (base or {}).items() if k in out})
     out["target"] = target
     if "look" in raw:  # first, so a weight given with it still wins
@@ -88,6 +89,10 @@ def clean_settings(raw: dict, base: dict | None = None) -> dict:
             if v not in PAINTS:
                 raise HTTPException(422, "pintura deve ser vazia ou faces")
             out["paint"] = v
+        elif k == "engine":
+            if v not in ENGINES:
+                raise HTTPException(422, f"motor deve ser um de {', '.join(ENGINES)}")
+            out["engine"] = v
         elif k == "candidates":
             if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 8:
                 raise HTTPException(422, "candidatas de forma deve estar entre 1 e 8")
@@ -127,6 +132,7 @@ def create_params(settings: dict) -> dict:
         "paint": settings.get("paint") or "",
         "candidates": int(settings.get("candidates") or 1),
         "silhouette_refine": bool(settings.get("silhouette_refine", True)),
+        "engine": settings.get("engine") or "auto",
     }
 
 

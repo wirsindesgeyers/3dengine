@@ -155,6 +155,13 @@ Pelo terminal (`3de`), você também pode gerar, inspecionar e ajustar diretamen
 
 `cli/SKILL.md` ensina um agente de IA a usar tanto o fluxo da CLI quanto as regras de qualidade.
 
+### Segundo motor (opcional): Pixal3D
+
+Personagens e criaturas saem com rosto, lados e costas bem melhores no
+[Pixal3D](https://github.com/TencentARC/Pixal3D), que gera forma e cor juntas. Ele é instalado à parte
+(≈40 GB, 3–8 min por modelo numa RTX 4060) e o app escolhe o motor por criação. Ver
+[docs/PIXAL3D.md](docs/PIXAL3D.md).
+
 ## Como funciona
 
 ```text

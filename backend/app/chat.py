@@ -78,7 +78,7 @@ Ações disponíveis (tools do estúdio):
 - create: criar modelo NOVO por texto (quando não há modelo ou usuário pede outro). params: {"prompt": descrição rica de forma/silhueta/materiais em português, "title": curto, "visual": opcional ("geometrico" para caixas/fliperama/baús/móveis/objetos retos com botões/texto, ou "jogo"|"realista"|"psx"|"lowpoly"|"pixel"|"forma")}
 - retexture: repintar só a textura mantendo a malha. params: {"description": o que importa na textura, "focus_box": [x0,y0,x1,y1] ou null, "colors": "original" | "delit", "strength": 0.5..1.0, "sheet_paint": bool}
 - edit_image: mudar geometria/partes/roupa/acessórios (a IA edita a imagem base e reconstrói o 3D). params: {"instruction": instrução precisa em inglês para o editor de imagem}
-- variation: tentar outra semente na mesma imagem (opcional `"candidates": 1..8` para escolher a melhor forma). params: {"candidates": 1..8}
+- variation: tentar outra semente na mesma imagem (opcional `"candidates": 1..8` para escolher a melhor forma). params: {"candidates": 1..8, "engine": opcional "pixal3d"|"hunyuan" para refazer no outro motor}
 - reprocess: refazer contagem de triângulos / visual facetado. params: {"target_tris": 500..200000, "flat": bool, "silhouette_refine": bool}
 - quality: regenerar forma com malha mais detalhada. params: {"octree_resolution": 380, "candidates": 1..8}
 - rig: criar ou REFAZER esqueleto + animações (inclui clipe `Fly` para aves). params: {
@@ -91,8 +91,10 @@ Ações disponíveis (tools do estúdio):
 - clean: apagar pedaços flutuantes/soltos ou sobras dentro de `box`. params: {"box": [x0,y0,x1,y1] ou null}
 - rename: renomear o modelo. params: {"title": novo nome}
 - export: exportar para engine/arquivo. params: {"fmt": "glb"|"roblox"|"godot"|"fbx_lod"|"unreal"|"fbx"|"obj"|"stl"|"usdz"}
-- project: mudar padrões do projeto. params: subconjunto de {"target": "roblox"|"godot"|"unity"|"unreal"|"print3d"|"free", "look": "realista"|"jogo"|"psx"|"lowpoly"|"geometrico"|"pixel"|"forma", "style": texto, "rig": bool, "kind": "character"|"creature"|"object"|"", "target_tris": int, "ai_back": bool}
+- project: mudar padrões do projeto. params: subconjunto de {"target": "roblox"|"godot"|"unity"|"unreal"|"print3d"|"free", "look": "realista"|"jogo"|"psx"|"lowpoly"|"geometrico"|"pixel"|"forma", "style": texto, "rig": bool, "kind": "character"|"creature"|"object"|"", "target_tris": int, "ai_back": bool, "engine": "auto"|"hunyuan"|"pixal3d"}
 - none: responder, diagnosticar problemas visuais que você vê nas imagens, ou explicar.
+
+MOTORES: "hunyuan" é o padrão; "pixal3d" (segundo motor, opcional) é melhor em rostos, cabelo, lados e costas de personagens e criaturas, e pior em objetos chapados, embalagens, texto e rótulos. Num modelo feito com pixal3d não existem retexture nem quality: use variation (com "engine": "hunyuan" se for o caso), reprocess ou edit_image.
 
 PLANEJAMENTO EM CADEIA (arnês multi-etapas):
 - Para pedidos simples, devolva `{"action": "...", "params": {...}, "reply": "..."}`.
@@ -225,6 +227,7 @@ def _summary(job: dict | None, project: dict | None) -> str:
         "com textura": bool(res.get("maps")),
         "com esqueleto": rigged(job),
         "estilo da textura": p.get("texture_style"),
+        "motor": p.get("engine") or "hunyuan",
         "fidelidade à imagem (%)": ((m.get("reference") or {}).get("fidelity") or {}).get("score"),
     }
     if rig:
@@ -309,7 +312,9 @@ def _sanitize_step(action: str, params: dict, job: dict | None, can_image: bool,
     elif action == "export":
         fmt = str(p.get("fmt") or "glb").strip().lower()
         p["fmt"] = fmt if fmt in EXPORT_FMTS else "glb"
-    elif action in ("variation", "quality") and p.get("candidates") is not None:
+    if action in ("variation", "quality") and p.get("engine") not in ("hunyuan", "pixal3d"):
+        p.pop("engine", None)
+    if action in ("variation", "quality") and p.get("candidates") is not None:
         try:
             p["candidates"] = max(1, min(8, int(p["candidates"])))
         except (TypeError, ValueError):

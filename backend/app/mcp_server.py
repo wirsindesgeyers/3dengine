@@ -61,6 +61,7 @@ DetailName = Literal["normal", "medio", "alto"]
 TextureStyleName = Literal["none", "psx", "pixel", "lowres"]
 RemoveBgMode = Literal["auto", "always", "never"]
 RigTypeName = Literal["auto", "humanoid", "bird", "quadruped", "serpent"]
+EngineName = Literal["auto", "hunyuan", "pixal3d"]
 ExportFormatName = Literal["glb", "roblox", "godot", "fbx_lod", "unreal", "fbx", "obj", "gltf", "stl", "ply", "usdz"]
 
 SERVER_INSTRUCTIONS = """3dengine is a local GPU-powered 3D asset studio (Hunyuan3D-2 + Blender + optional Image AI).
@@ -109,6 +110,14 @@ FOLLOW THIS WORKFLOW FOR HIGH-QUALITY, GAME-READY 3D ASSETS:
      * Stretched sleeves/hair/accessories on rig -> `rig_model(job_id, regions=[{"box":[...],"follow":"not_arms"}], arm_lift="low")`
      * Retro PSX/pixel look -> `stylize_model(job_id, preset="psx"|"pixel"|"lowres")`
      * Polycount too high/low -> `reprocess_model(job_id, target_tris=..., flat=...)`
+   - TWO ENGINES (`engine`): `hunyuan` (default, ~2-3 min) and the optional `pixal3d` (3-8 min, only when
+     `get_status` shows `pixal3d.available`). `auto` sends textured `character`/`creature` models to Pixal3D
+     and everything else to the default. Pixal3D is much better on faces, hair, sides and back; it is worse
+     on flat objects, packaging, transparent things, text and labels. What the camera saw is painted with
+     the input picture; unseen sides are invented (check them for made-up parts). Pass `engine` explicitly for vehicles or other volumetric props that need good
+     sides. Pixal3D models cannot be retextured or "quality"-rebuilt: use `regenerate_model`
+     (`engine="hunyuan"` switches back), `reprocess_model` (regenerates with the same seed) or `edit_model_image`.
+     Below ~10k triangles check thin parts (hair, straps) in the render.
 6. GPU QUEUE & RECOVERY:
    - Only ONE job runs on the GPU at a time (2-10 min per full creation). Avoid firing heavy parallel creates
      unless batching (`batch=True`, `wait=False`).
@@ -220,6 +229,7 @@ def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
         "thread_id": params.get("thread") or job.get("id"),
         "parent_job": params.get("parent_job") or params.get("source_job"),
         "visual_paint": params.get("paint") or "multiview",
+        "engine": params.get("engine") or "hunyuan",
     }
     if job.get("error"):
         out["error"] = job["error"]
@@ -840,6 +850,7 @@ def create_mcp_server(
                 "blender": bool(st.get("blender")),
                 "blender_path": st.get("blender"),
             },
+            "pixal3d": st.get("pixal3d") or {"available": False},
             "setup_ready": bool(setup.get("ready")),
             "active_pack": pack,
             "running": running,
@@ -877,6 +888,7 @@ def create_mcp_server(
         silhouette_refine: Annotated[bool | None, Field(description="Refine decimated mesh contours against the input image silhouette by default.")] = None,
         target_tris: Annotated[int | None, Field(ge=0, le=200000, description="Default triangle budget (0 = unlimited).")] = None,
         height_m: Annotated[float | None, Field(ge=0.01, le=1000.0, description="Default real-world height in meters.")] = None,
+        engine: Annotated[EngineName | None, Field(description="Default 3D engine: auto (Pixal3D for textured characters/creatures when installed) | hunyuan | pixal3d.")] = None,
     ) -> dict[str, Any]:
         """Create a new 3dengine project with engine-appropriate defaults."""
         settings: dict[str, Any] = {"target": target}
@@ -900,6 +912,8 @@ def create_mcp_server(
             settings["target_tris"] = target_tris
         if height_m is not None:
             settings["height_m"] = height_m
+        if engine is not None:
+            settings["engine"] = engine
         return await backend.json_req("POST", "/api/projects", json_body={"name": name, "settings": settings})
 
     @mcp.tool(annotations=MUTATE)
@@ -917,6 +931,7 @@ def create_mcp_server(
         silhouette_refine: Annotated[bool | None, Field(description="Default silhouette contour refinement toggle for image-based models.")] = None,
         target_tris: Annotated[int | None, Field(ge=0, le=200000, description="Default triangle budget.")] = None,
         height_m: Annotated[float | None, Field(ge=0.01, le=1000.0, description="Default height in meters.")] = None,
+        engine: Annotated[EngineName | None, Field(description="Default 3D engine: auto | hunyuan | pixal3d.")] = None,
     ) -> dict[str, Any]:
         """Update an existing project's name or default creation settings."""
         proj = await _resolve_project(backend, project)
@@ -946,6 +961,8 @@ def create_mcp_server(
             settings["target_tris"] = target_tris
         if height_m is not None:
             settings["height_m"] = height_m
+        if engine is not None:
+            settings["engine"] = engine
         if settings:
             body["settings"] = settings
         if not body:
@@ -1034,6 +1051,7 @@ def create_mcp_server(
         batch: Annotated[bool, Field(description="Queue at lower batch priority so interactive edits jump ahead.")] = False,
         wait: Annotated[bool, Field(description="Wait for the GPU job to finish (up to `wait_timeout_s`) and return the 4-view render.")] = True,
         wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true` (default 180s).")] = 180,
+        engine: Annotated[EngineName | None, Field(description="3D engine (defaults to the project's): auto = Pixal3D for textured characters/creatures when installed | hunyuan = default engine | pixal3d = second engine (better faces/sides/back, worse flat objects and text; one image, always textured, 3-8 min).")] = None,
         ctx: Context | None = None,
     ) -> list[Any]:
         """Create a new 3D model in 3dengine.
@@ -1205,6 +1223,14 @@ def create_mcp_server(
         if focus_box is not None:
             fields["focus_box"] = ",".join(str(x) for x in focus_box)
 
+        if engine is not None:
+            fields["engine"] = engine
+        elif fields.get("engine") == "pixal3d" and (
+            not fields.get("texture") or fields.get("paint") or view_items
+            or any(Path(name).suffix.lower() in MESH_EXTS for _, (name, _, _) in upload_files)
+        ):
+            fields["engine"] = "auto"  # a project default that this creation cannot use
+
         if not fields.get("texture"):
             fields.pop("texture_style", None)
             fields["ai_back"] = False
@@ -1373,7 +1399,7 @@ def create_mcp_server(
     async def stylize_model(
         job_id: Annotated[str, Field(description="Finished textured job ID to stylize.")],
         preset: Annotated[TextureStyleName, Field(description="Retro style: psx | pixel | lowres | none (removes existing retro style).")],
-        pixels: Annotated[int | None, Field(ge=16, le=1024, description="Pixel grid size (smaller = blockier; PSX default 128).")] = None,
+        pixels: Annotated[int | None, Field(ge=16, le=1024, description="Pixel grid size (smaller = blockier; PSX default 128, 384 on Pixal3D models, whose atlas needs it to keep eyes).")] = None,
         colors: Annotated[int | None, Field(ge=0, le=256, description="Palette color count (0 = keep all colors, 8..256 quantizes).")] = None,
         dither: Annotated[bool | None, Field(description="Enable ordered dithering (PS1 look).")] = None,
         matte: Annotated[bool | None, Field(description="Flatten normal/roughness for matte retro shading.")] = None,
@@ -1399,7 +1425,8 @@ def create_mcp_server(
         wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true`.")] = 180,
         ctx: Context | None = None,
     ) -> list[Any]:
-        """Re-decimate a generated model to a different triangle count or flat-faceted mode, preserving texture/rig."""
+        """Re-decimate a generated model to a different triangle count or flat-faceted mode, preserving texture/rig.
+        Pixal3D models are generated again from the same image and seed (minutes, not seconds)."""
         body: dict[str, Any] = {"target_tris": target_tris}
         if flat is not None:
             body["flat"] = flat
@@ -1414,6 +1441,7 @@ def create_mcp_server(
         mode: Annotated[Literal["variation", "quality"], Field(description="'variation' tries a new random seed; 'quality' rebuilds the 3D shape at higher octree detail.")] = "variation",
         detail: Annotated[DetailName | None, Field(description="For mode='quality': normal (256), medio (320), or alto (380, default).")] = None,
         candidates: Annotated[int | None, Field(ge=1, le=8, description="Best-of-N 3D shape candidates (1-8) to generate and select the cleanest mesh.")] = None,
+        engine: Annotated[Literal["hunyuan", "pixal3d"] | None, Field(description="Rebuild with the other 3D engine (default: the engine of the source model).")] = None,
         wait: Annotated[bool, Field(description="Wait for completion and return updated renders.")] = True,
         wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true`.")] = 180,
         ctx: Context | None = None,
@@ -1424,6 +1452,8 @@ def create_mcp_server(
             body["octree_resolution"] = DETAIL_RESOLUTIONS[detail or "alto"]
         if candidates is not None:
             body["candidates"] = candidates
+        if engine is not None:
+            body["engine"] = engine
         job = await backend.json_req("POST", f"/api/jobs/{job_id}/actions/{mode}", json_body=body)
         return await _finish_job_response(backend, job, wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
 

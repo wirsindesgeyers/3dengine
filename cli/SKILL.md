@@ -21,6 +21,16 @@ O 3dengine é um estúdio local (FastAPI + GPU com Hunyuan3D-2 + Blender + IA de
 | Arte em pixel art | **`pixel`** | 3 mil triângulos, cores chapadas em pixel art. |
 | Escultura / impressão 3D sem cor | **`forma`** | Malha densa sem textura (`stl` / `glb`). |
 
+## Motor 3D: `engine` (`--engine`)
+
+| `engine` | Quando |
+|---|---|
+| `auto` (padrão do projeto) | Pixal3D para `character`/`creature` com textura quando instalado; o resto no padrão. |
+| `pixal3d` | Quando lados e costas importam: personagem, criatura, veículo, prop volumoso. 3–8 min, uma imagem, sempre com textura. |
+| `hunyuan` | Objeto chapado de frente, embalagem, plástico transparente, texto/rótulo, multivista, `geometrico`, `forma`, ou pressa. |
+
+Confira em `get_status` (`pixal3d.available`) / `3de status`. Modelos do Pixal3D não têm repintura nem "mais detalhe": gere uma variação (`engine="hunyuan"` volta ao padrão). A frente é pintada com a própria imagem; lados e costas são inventados: compare o render antes de entregar, e abaixo de ~10 mil triângulos confira cabelo e alças.
+
 ## O que o 3D local consegue (planeje os assets antes de gerar)
 
 O modelo imagem→3D local é pequeno: ele **funde ou some com partes finas** e **derrete objetos pequenos amontoados**:
@@ -72,6 +82,7 @@ Como chamar no Windows: `3de <comando>` (PowerShell/cmd), `3de.cmd <comando>` (G
 
 1. `3de status` (ou `3de up` se o servidor estiver parado).
 2. `3de projects` / `3de project-new "Nome" --target roblox [--visual geometrico] [--rig]` / `3de project-update <proj> --visual ...`.
+   - Motor 3D: `--engine auto|hunyuan|pixal3d` em `create`, `project-new` e `project-update`.
 3. `3de fetch <url>` e confira as imagens baixadas com `Read`.
 4. `3de create --ref img1.png --prompt "..." -p <proj> --visual jogo --wait`
    - Para objeto duro: `3de create --visual geometrico --prompt "..." -p <proj> --wait` (não precisa `--text-only`).
@@ -85,7 +96,7 @@ Como chamar no Windows: `3de <comando>` (PowerShell/cmd), `3de.cmd <comando>` (G
    - `3de rig <id> [--rig-type auto|humanoid|bird|quadruped|serpent] [--no-ai-rig] [--arm-lift low] [--region x0,y0,x1,y1:not_arms] --wait`
    - `3de stylize <id> <psx|pixel|lowres|none> [--pixels N] [--colors N] [--dither] --wait`
    - `3de reprocess <id> <tris> [--flat] [--silhouette-refine|--no-silhouette-refine] --wait`
-   - `3de quality <id> --detail alto [--candidates 3] --wait` / `3de variation <id> [--candidates 3] --wait`
+   - `3de quality <id> --detail alto [--candidates 3] --wait` / `3de variation <id> [--candidates 3] [--engine pixal3d|hunyuan] --wait`
 7. `3de get <id> --fmt roblox --out <pasta>`
 
 ## Regras de segurança e fila

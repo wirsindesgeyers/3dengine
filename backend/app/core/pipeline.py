@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..config import IMAGE_EXTS, MESH_EXTS
+from . import pixal3d
 
 BuildParams = Callable[[dict, Path, dict], dict]
 
@@ -186,15 +187,31 @@ def _rig(p: dict, prev: Path, hist: dict) -> dict:
             "preset": p.get("preset") or ""}
 
 
+def _p3d_gen(p: dict, prev: Path, hist: dict) -> dict:
+    return {"input": str(prev), "seed": int(p.get("seed", 1234)), "resolution": pixal3d.RESOLUTION}
+
+
+def _p3d_export(p: dict, prev: Path, hist: dict) -> dict:
+    return {
+        "input": str(prev),
+        "target_tris": int(p.get("target_tris", 20000)),
+        "texture_size": int(p.get("texture_size", 2048)),
+        "height_m": p.get("height_m"),
+        "flat": bool(p.get("flat", False)),
+    }
+
+
 def _style(p: dict, prev: Path, hist: dict) -> dict:
     spec = p.get("texture_style") or {"preset": p.get("style_preset") or "none"}
+    if "pixal3d_export" in hist and spec.get("preset") in pixal3d.STYLE_PIXELS and not spec.get("pixels"):
+        spec = {**spec, "pixels": pixal3d.STYLE_PIXELS[spec["preset"]]}
     return {"input": str(prev), **spec}
 
 
 def _clean(p: dict, prev: Path, hist: dict) -> dict:
     """Loose bits off the final model; the older meshes of the same model (dense shape, before the
     skeleton, before the texture style) are cleaned too, so later edits do not bring the bits back."""
-    also = {k: str(hist[k]["path"]) for k in ("shape_hy3d", "postprocess", "texture_hy3d", "rig_blender", "prestyle", "_last")
+    also = {k: str(hist[k]["path"]) for k in ("shape_hy3d", "postprocess", "texture_hy3d", "pixal3d_export", "rig_blender", "prestyle", "_last")
             if k in hist and hist[k]["path"].suffix.lower() == ".glb"}
     out = {"input": str(prev), "also": also}
     for k in ("box", "max_share", "min_gap"):
@@ -213,6 +230,9 @@ RIG = Stage("rig_blender", "Esqueleto e animações", _rig)
 STYLE = Stage("texture_style", "Estilo da textura", _style)
 CLEAN = Stage("mesh_clean", "Pedaços soltos", _clean)
 FACES = Stage("texture_faces", "Pintura por face", _faces)
+# the optional second engine (core/pixal3d.py): shape and colour come out of one model, then the mesh is baked
+P3D_GEN = Stage("pixal3d_gen", "Pixal3D: forma e cor", _p3d_gen)
+P3D_EXPORT = Stage("pixal3d_export", "Pixal3D: malha e textura", _p3d_export)
 
 PIPELINES: dict[str, Pipeline] = {
     "image_to_3d": Pipeline("image_to_3d", "Imagem → 3D", (BG, SHAPE, POST)),
@@ -251,6 +271,12 @@ PIPELINES: dict[str, Pipeline] = {
     # user multi-view images: shape (2mini vs 2mv) + direct per-face projection of the user's PNGs
     "mv_to_3d": Pipeline("mv_to_3d", "Vistas → 3D", (BG, SHAPE, POST)),
     "mv_to_3d_faces": Pipeline("mv_to_3d_faces", "Vistas → 3D pintado por face", (BG, SHAPE, POST_FOR_TEX, FACES)),
+    # Pixal3D: always textured, from one picture
+    "image_to_p3d": Pipeline("image_to_p3d", "Imagem → 3D (Pixal3D)", (BG, P3D_GEN, P3D_EXPORT)),
+    "rgba_to_p3d": Pipeline("rgba_to_p3d", "Imagem recortada → 3D (Pixal3D)", (P3D_GEN, P3D_EXPORT)),
+    "text_to_p3d": Pipeline("text_to_p3d", "Texto → 3D (Pixal3D)", (AI_IMAGE, BG, P3D_GEN, P3D_EXPORT)),
+    "ref_to_p3d": Pipeline("ref_to_p3d", "Referência + texto → 3D (Pixal3D)", (AI_IMAGE, BG, P3D_GEN, P3D_EXPORT)),
+    "edit_to_p3d": Pipeline("edit_to_p3d", "Edição por IA → 3D (Pixal3D)", (AI_IMAGE, BG, P3D_GEN, P3D_EXPORT)),
 }
 # "<id>+rig": the same pipeline with the automatic skeleton at the end
 for _id, _pipe in list(PIPELINES.items()):
@@ -258,17 +284,27 @@ for _id, _pipe in list(PIPELINES.items()):
         PIPELINES[f"{_id}+rig"] = Pipeline(f"{_id}+rig", f"{_pipe.label} + esqueleto", (*_pipe.stages, RIG))
 # "<id>+style": anything that paints or re-rigs a textured model re-applies the project's texture style last
 for _id, _pipe in list(PIPELINES.items()):
-    if "_tex" in _id or "_faces" in _id or _id.startswith(("texture_existing", "faces_existing", "rig_existing")):
+    if any(k in _id for k in ("_tex", "_faces", "_p3d")) or _id.startswith(("texture_existing", "faces_existing", "rig_existing")):
         PIPELINES[f"{_id}+style"] = Pipeline(f"{_id}+style", f"{_pipe.label} + estilo", (*_pipe.stages, STYLE))
 
 
 def choose_pipeline(filename: str | None, has_alpha: bool, remove_bg: str = "auto", texture: bool = False, rig: bool = False,
                     style: bool = False, guided: bool = False, paint: str = "", geo_image: bool = False,
-                    has_views: bool = False) -> str:
+                    has_views: bool = False, engine: str = "hunyuan") -> str:
     """guided: the uploaded image is a reference the image AI redraws with the prompt.
     paint="faces": the geometric look, each side painted by the image AI; with `geo_image` the
     image AI first draws a hard-surface picture (from the upload, or from the prompt alone).
-    has_views: multi-view images uploaded by the user (projected directly with zero image-AI calls)."""
+    has_views: multi-view images uploaded by the user (projected directly with zero image-AI calls).
+    engine: already resolved (core/pixal3d.resolve_engine), so "pixal3d" is only asked for what it can do."""
+    if engine == "pixal3d":
+        if not filename:
+            base = "text_to_p3d"
+        elif guided:
+            base = "ref_to_p3d"
+        else:
+            base = _choose(filename, has_alpha, remove_bg, texture=False).replace("_to_3d", "_to_p3d")
+        base = f"{base}+rig" if rig else base
+        return f"{base}+style" if style else base
     if has_views:
         base = "mv_to_3d_faces" if texture else "mv_to_3d"
         base = f"{base}+rig" if rig else base

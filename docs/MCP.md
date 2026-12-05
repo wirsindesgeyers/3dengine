@@ -46,17 +46,17 @@ Para conectar clientes via URL (`streamable-http` ou `sse`):
 ## Ferramentas expostas (25)
 
 ### Sistema, armazenamento e projetos
-- `get_status` — verifica servidor, GPU/VRAM, LLM, Visão, gerador de imagem, provedores com chave salva, Blender, pacote de modelos e fila.
+- `get_status` — verifica servidor, GPU/VRAM, LLM, Visão, gerador de imagem, provedores com chave salva, Blender, pacote de modelos, se o Pixal3D (segundo motor) está instalado (`pixal3d.available`) e fila.
 - `manage_storage` — verifica uso de disco (modelos, criações, caches) e opcionalmente limpa caches reconstruíveis (`clean_cache=True`).
 - `list_projects` — lista projetos, destino (`roblox`, `godot`, `unity`, `print3d`, `free`), visual padrão e contagem.
 - `get_project` — lê as configurações completas e os modelos recentes de um projeto.
-- `create_project` — cria um projeto com padrões de engine/visual.
-- `update_project` — altera nome, visual padrão, destino, estilo, esqueleto ou orçamento de triângulos de um projeto.
+- `create_project` — cria um projeto com padrões de engine/visual (inclusive o motor 3D, `engine`).
+- `update_project` — altera nome, visual padrão, destino, estilo, esqueleto, motor 3D (`engine`) ou orçamento de triângulos de um projeto.
 - `delete_project` — apaga um projeto e seus modelos (exige `confirm=True`).
 
 ### Referências e criação
 - `fetch_reference_image` — baixa uma imagem da web, valida o formato e já devolve a imagem inline para conferência.
-- `create_model` — cria um modelo 3D (referências + prompt, multivista do usuário com `views=[...]` / `{front, right, back, left, top}` sem chamadas de IA de imagem usando `2mini` × `2mv` + projeção direta por face, `visual="geometrico"` hard-surface com `sheet_paint=True` por padrão e `candidates=3` para seleção best-of-N, imagem/malha direta ou só texto). Aceita também `texture_size`, `remove_bg`, `seed`, `candidates` (1..8), `silhouette_refine` (ajusta o contorno da malha à silhueta da imagem, padrão `True`) e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
+- `create_model` — cria um modelo 3D (referências + prompt, multivista do usuário com `views=[...]` / `{front, right, back, left, top}` sem chamadas de IA de imagem usando `2mini` × `2mv` + projeção direta por face, `visual="geometrico"` hard-surface com `sheet_paint=True` por padrão e `candidates=3` para seleção best-of-N, imagem/malha direta ou só texto). Aceita também `texture_size`, `remove_bg`, `seed`, `candidates` (1..8), `silhouette_refine` (ajusta o contorno da malha à silhueta da imagem, padrão `True`), `engine` (`auto` | `hunyuan` | `pixal3d`, ver abaixo) e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
 
 ### Acompanhamento e inspeção visual
 - `list_models` — lista os modelos/jobs recentes com estado, métricas e próximos passos.
@@ -70,8 +70,8 @@ Para conectar clientes via URL (`streamable-http` ou `sse`):
 - `edit_model_image` — edita o conteúdo da imagem base via IA de imagem e reconstrói o 3D.
 - `rig_model` — cria ou refaz o esqueleto automático (`auto`, `humanoid` R15, `bird` para aves/galinhas, `quadruped` para 4 patas ou `serpent` para corpos sem patas como cobra, minhoca e enguia) + animações (incluindo `Fly` para aves), usando opcionalmente a camada multimodal `vision` (`ai_rig=True`), `regions` da grade `0..1` e `arm_lift="low"`.
 - `stylize_model` — aplica ou remove estilo retrô (`psx`, `pixel`, `lowres`, `none`) sem refazer malha nem esqueleto.
-- `reprocess_model` — altera orçamento de triângulos (`target_tris`), modo facetado (`flat`) e refino de silhueta (`silhouette_refine`) a partir da malha densa.
-- `regenerate_model` — gera nova semente (`variation`) ou mais detalhe de forma (`quality`), aceitando opcionalmente `candidates` (1..8) para seleção automática best-of-N (consenso + detectores geométricos + silhueta).
+- `reprocess_model` — altera orçamento de triângulos (`target_tris`), modo facetado (`flat`) e refino de silhueta (`silhouette_refine`) a partir da malha densa (modelos do Pixal3D são gerados de novo com a mesma imagem e semente).
+- `regenerate_model` — gera nova semente (`variation`) ou mais detalhe de forma (`quality`), aceitando opcionalmente `candidates` (1..8) para seleção automática best-of-N (consenso + detectores geométricos + silhueta). `engine` refaz no outro motor.
 
 ### Exportação e ciclo de vida
 - `export_model` — exporta em `glb`, `roblox` (studs + R15), `godot` (`SkeletonProfileHumanoid`), `fbx_lod` (Unity Humanoid + LODs), `unreal` (UE Mannequin + LODs + `UCX_`), `fbx`, `obj`, `gltf`, `stl`, `ply` ou `usdz`.
@@ -79,6 +79,12 @@ Para conectar clientes via URL (`streamable-http` ou `sse`):
 - `retry_job` — reenvia um job que falhou ou foi cancelado com os mesmos parâmetros.
 - `cancel_job` — cancela um job na fila ou em execução.
 - `delete_model` — apaga um job (ou todas as versões com `delete_all_versions=True`; exige `confirm=True`).
+
+### Os dois motores 3D (`engine`)
+- `hunyuan` (padrão, 2–3 min) e `pixal3d` (opcional, 3–8 min; instalação em [PIXAL3D.md](PIXAL3D.md)).
+- `auto`, o padrão dos projetos, manda ao Pixal3D só `character`/`creature` com textura; veículos e outros props volumosos peça com `engine="pixal3d"`.
+- Pixal3D: melhor em rosto, cabelo, lados e costas; pior em objeto chapado, embalagem, transparente, texto e rótulo; o que a câmera vê recebe a própria imagem, o resto é inventado pelo modelo (com a cor puxada para a dela).
+- Num modelo do Pixal3D não há `retexture_model` nem `regenerate_model(mode="quality")`: use `variation` (com `engine="hunyuan"` para voltar), `reprocess_model` ou `edit_model_image`.
 
 ## Resources e Prompts embutidos
 - Resource `3dengine://guide/workflow` — guia completo de planejamento, visuais e inspeção.

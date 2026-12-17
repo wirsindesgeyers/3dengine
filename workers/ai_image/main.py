@@ -23,11 +23,6 @@ from _sdk.harness import StageContext, configure_env, run_stage
 
 configure_env()
 
-POSE = {
-    "character": "standing upright in a relaxed A-pose, arms slightly away from the body, legs apart",
-    "creature": "standing, limbs clearly separated from the body",
-}
-
 
 def png_for_api(path: str) -> bytes:
     """A picture the image APIs accept: transparency flattened on white, at most 1024 px, PNG."""
@@ -58,13 +53,22 @@ def main(ctx: StageContext) -> dict:
         raise RuntimeError("configure um gerador de imagem (OpenAI ou Gemini) em Ajustes para criar a partir de texto")
     llm = ai.llm_config(settings)
     idea = str(p.get("prompt") or "").strip()
-    suffix = ai.GEOMETRIC_PROMPT_SUFFIX if p.get("geometric") else ai.OBJECT_PROMPT_SUFFIX
+    preset = str(p.get("preset") or "")
+    rig_type = str(p.get("rig_type") or "")
+    pose_hint, cam_hint = ai.body_pose_hint(idea, str(p.get("style") or ""), preset, rig_type)
+    if p.get("geometric"):
+        suffix = ai.GEOMETRIC_PROMPT_SUFFIX
+    elif preset in ("character", "roblox") or rig_type == "humanoid":
+        suffix = ai.OBJECT_PROMPT_SUFFIX
+    else:
+        # 3/4 slightly-above view yields ~6x lower geometric error than flat front view on props/creatures
+        suffix = ai.PROP_PROMPT_SUFFIX
     if not idea and p.get("geometric") and p.get("refs"):
         idea = "the object shown in the reference picture"
     if not idea:
         raise RuntimeError("descrição vazia")
     project_style = str((settings.get("defaults") or {}).get("project_style") or "").strip()[:300]
-    style = ", ".join(s for s in (project_style, str(p.get("style") or ""), POSE.get(str(p.get("preset") or ""), "")) if s)
+    style = ", ".join(s for s in (project_style, str(p.get("style") or "")) if s)
 
     t = time.perf_counter()
     refs = [r for r in (p.get("refs") or []) if r][:4]
@@ -76,12 +80,12 @@ def main(ctx: StageContext) -> dict:
         prompt_used = instruction
     elif refs:
         ctx.progress(5, label="Escrevendo o prompt", step=1, total=2)
-        described = ai.image_prompt_for_3d(llm, idea, style, suffix)
+        described = ai.image_prompt_for_3d(llm, idea, style, suffix, pose_rule=pose_hint, camera_rule=cam_hint)
         many = len(refs) > 1
         prompt_used = (f"Use the attached reference image{'s' if many else ''} as the visual guide: match "
                        f"{'their' if many else 'its'} subject's shape, proportions, silhouette, materials, colors and "
                        f"art style{', combining them into one coherent subject' if many else ''}. Do not copy the "
-                       f"background, other objects, text or the camera angle. Draw: {described}")
+                       f"background, other objects, or crossed/overlapping camera angle. Draw: {described}")
         ctx.log(f"prompt: {prompt_used}")
         ctx.check_cancel()
         ctx.progress(20, label="Desenhando a partir das referências", step=2, total=2,
@@ -89,7 +93,7 @@ def main(ctx: StageContext) -> dict:
         data = ai.edit_image(img_cfg, [png_for_api(r) for r in refs], prompt_used)
     else:
         ctx.progress(5, label="Escrevendo o prompt", step=1, total=2)
-        prompt_used = ai.image_prompt_for_3d(llm, idea, style, suffix)
+        prompt_used = ai.image_prompt_for_3d(llm, idea, style, suffix, pose_rule=pose_hint, camera_rule=cam_hint)
         ctx.log(f"prompt: {prompt_used}")
         ctx.check_cancel()
         ctx.progress(20, label="Gerando a imagem", step=2, total=2, msg=f"{img_cfg['provider']} · {img_cfg['model']}")

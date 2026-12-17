@@ -2,6 +2,7 @@
 
 worker.toml keys (paths relative to the worker folder unless absolute):
     name, entry, env                # env = name of a venv under workers/envs/
+    external = "pixal3d"            # instead of env: the venv of an install outside the repo (core/pixal3d.py)
     inputs, outputs                 # type tags used by the pipeline planner
     ram_soft_limit_mb, ram_hard_limit_mb, timeout_s, stall_timeout_s
     [env_vars]                      # extra environment variables
@@ -15,7 +16,9 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import settings as settingsmod
 from ..config import ENVS_DIR, REPO_ROOT, STORAGE_DIR, WORKERS_DIR  # noqa: F401 (re-exported)
+from ..core import pixal3d
 from .manager import WorkerSpec, python_of_venv
 
 
@@ -30,16 +33,25 @@ class WorkerDef:
 def load_worker(name: str) -> WorkerDef:
     folder = WORKERS_DIR / name
     cfg = tomllib.loads((folder / "worker.toml").read_text(encoding="utf-8"))
-    env_name = cfg.get("env", name)
-    python = python_of_venv(ENVS_DIR / env_name / ".venv")
+    extra: dict[str, str] = {}
+    if cfg.get("external") == "pixal3d":
+        root = pixal3d.home(settingsmod.load())
+        python = python_of_venv(root / "venv")
+        hint = "see docs/PIXAL3D.md"
+        extra["PIXAL3D_HOME"] = str(root)
+    else:
+        env_name = cfg.get("env", name)
+        python = python_of_venv(ENVS_DIR / env_name / ".venv")
+        hint = f"run: uv sync in workers/envs/{env_name}"
     if not python.exists():
-        raise FileNotFoundError(f"venv for worker '{name}' not found: {python} (run: uv sync in workers/envs/{env_name})")
+        raise FileNotFoundError(f"venv for worker '{name}' not found: {python} ({hint})")
 
     pythonpath = [str(WORKERS_DIR)] + [str((folder / p).resolve()) for p in cfg.get("pythonpath", [])]
     env = {
         "PYTHONPATH": os.pathsep.join(pythonpath),
         "HARNESS_STORAGE": str(STORAGE_DIR),
         "HF_HOME": str(STORAGE_DIR / "hf_cache"),
+        **extra,
         **{k: str(v) for k, v in cfg.get("env_vars", {}).items()},
     }
     spec = WorkerSpec(

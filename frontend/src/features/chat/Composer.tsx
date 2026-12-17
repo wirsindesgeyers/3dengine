@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CreateJobOptions } from "../../lib/api";
 import { bodyMapUrl } from "../../lib/api";
-import { WEIGHTS, fmtTris, lookLabel } from "../../lib/presets";
+import { ENGINES, ENGINE_HINT, WEIGHTS, fmtTris, lookLabel } from "../../lib/presets";
 import { useStore } from "../../lib/store";
-import type { Job, Paint, Project, TextureStyle } from "../../lib/types";
+import type { Engine, Job, Paint, Project, TextureStyle } from "../../lib/types";
 import BoxPicker, { type Box } from "../../ui/BoxPicker";
 import { Disclosure } from "../../ui/Controls";
 import { IconArrowUp, IconImage, IconPaperclip, IconSliders, IconTarget, IconX } from "../../ui/icons";
@@ -38,6 +38,7 @@ export interface CreateOpts {
   paint: Paint;
   candidates: number;
   silhouette_refine: boolean;
+  engine: Engine;
 }
 
 export const optsOf = (p: Project): CreateOpts => ({
@@ -58,6 +59,7 @@ export const optsOf = (p: Project): CreateOpts => ({
   paint: p.settings.paint ?? "",
   candidates: p.settings.candidates ?? 1,
   silhouette_refine: p.settings.silhouette_refine ?? true,
+  engine: p.settings.engine ?? "auto",
 });
 
 /** The form fields of POST /api/jobs for one file (or a text prompt when `file` is null). */
@@ -85,6 +87,8 @@ export function createOptions(o: CreateOpts, p: Project, file: File | null, extr
     style: p.settings.style || undefined,
     texture_style: textured && o.texture_style ? o.texture_style : undefined,
     paint: o.paint || undefined,
+    // Pixal3D always paints from one picture: a mesh, an untextured or a per-face creation cannot use it
+    engine: o.engine === "pixal3d" && (!textured || o.paint) ? "auto" : o.engine,
     project_id: p.id,
     ...extra,
   };
@@ -94,6 +98,8 @@ export interface Outgoing {
   text: string;
   files: Attachment[];
   multiRef?: boolean;
+  multiViews?: boolean;
+  make34?: boolean;
   focus: Box | null;
   opts: CreateOpts;
   custom: boolean; // options differ from the project's defaults
@@ -109,9 +115,11 @@ export default function Composer({ project, job, sending, onSend }: {
   const select = useStore((s) => s.select);
   const showToast = useStore((s) => s.showToast);
   const imageAI = useStore((s) => !!s.settings?.status.image);
+  const pixal3d = useStore((s) => !!s.settings?.status.pixal3d?.available);
   const [text, setText] = useState("");
   const [files, setFiles] = useState<Attachment[]>([]);
-  const [multiMode, setMultiMode] = useState<"refs" | "batch">("refs");
+  const [multiMode, setMultiMode] = useState<"views" | "refs" | "batch">("views");
+  const [make34, setMake34] = useState(false);
   const [focus, setFocus] = useState<Box | null>(null);
   const [opts, setOpts] = useState<CreateOpts>(() => optsOf(project));
   const [region, setRegion] = useState<Box | null>(null);
@@ -155,6 +163,7 @@ export default function Composer({ project, job, sending, onSend }: {
       const f = prev[i];
       if (f?.url) URL.revokeObjectURL(f.url);
       if (i === 0) setFocus(null);
+      if (prev.length <= 1) setMake34(false);
       return prev.filter((_, k) => k !== i);
     });
 
@@ -214,14 +223,27 @@ export default function Composer({ project, job, sending, onSend }: {
   const send = async () => {
     if (!canSend) return;
     const sent = text;
-    const allImages = files.length > 1 && files.length <= 4 && files.every((f) => !!f.url);
-    const multiRef = allImages && multiMode === "refs" && imageAI && sent.trim().length > 0;
+    const allImages = files.length > 1 && files.every((f) => !!f.url);
+    const multiViews = allImages && files.length <= 16 && (multiMode === "views" || (multiMode === "refs" && (!imageAI || files.length > 4)));
+    const multiRef = allImages && files.length <= 4 && multiMode === "refs" && imageAI && sent.trim().length > 0;
+    const singleImage34 = files.length === 1 && !!files[0]?.url && !opts.rig && opts.kind !== "character" && opts.paint !== "faces";
     setText(""); // the message shows in the list right away; it comes back here if sending fails
     setPop(null);
-    const ok = await onSend({ text: sent.trim(), files, multiRef, focus, opts, custom, region });
+    const ok = await onSend({
+      text: sent.trim(),
+      files,
+      multiRef,
+      multiViews,
+      make34: singleImage34 && imageAI && make34,
+      focus,
+      opts,
+      custom,
+      region,
+    });
     if (!ok) return setText((t) => t || sent);
     files.forEach((f) => f.url && URL.revokeObjectURL(f.url));
     setFiles([]);
+    setMake34(false);
     setFocus(null);
     setRegion(null);
     setPop(null);
@@ -237,7 +259,8 @@ export default function Composer({ project, job, sending, onSend }: {
         ? "Peça uma mudança: deixa mais leve, a capa estica quando ele mexe o braço…"
         : "Dá para pedir mudanças quando ficar pronto";
 
-  const summary = [lookLabel(opts), fmtTris(opts.target_tris), opts.rig && "esqueleto"].filter(Boolean).join(" · ");
+  const summary = [lookLabel(opts), fmtTris(opts.target_tris), opts.rig && "esqueleto", opts.engine === "pixal3d" && "Pixal3D"]
+    .filter(Boolean).join(" · ");
   const textured = opts.texture_size > 0;
 
   return (
@@ -262,6 +285,14 @@ export default function Composer({ project, job, sending, onSend }: {
           <Row label="Tipo">
             <KindPicker value={opts.kind} onPick={(kind, rig) => setOpts({ ...opts, kind, ...(rig === null ? {} : { rig }) })} />
           </Row>
+          {pixal3d && textured && opts.paint !== "faces" && (
+            <>
+              <Row label="Motor">
+                <Seg value={opts.engine} options={ENGINES} onChange={(v) => setOpts({ ...opts, engine: v })} />
+              </Row>
+              <p className="hint">{ENGINE_HINT[opts.engine]}</p>
+            </>
+          )}
           <div className="toggles">
             <Toggle checked={opts.rig} onChange={(v) => setOpts({ ...opts, rig: v })} label="Esqueleto para animar" />
           </div>
@@ -275,6 +306,7 @@ export default function Composer({ project, job, sending, onSend }: {
                     { value: "humanoid", label: "Humanoide" },
                     { value: "bird", label: "Ave" },
                     { value: "quadruped", label: "4 patas" },
+                    { value: "serpent", label: "Sem patas (cobra)" },
                   ]}
                   onChange={(v) => setOpts({ ...opts, rig_type: v })}
                 />
@@ -370,6 +402,21 @@ export default function Composer({ project, job, sending, onSend }: {
             )}
           </div>
         )}
+        {files.length === 1 && !!files[0]?.url && !opts.rig && opts.kind !== "character" && opts.paint !== "faces" && (
+          <div className="composer-tip">
+            <span className="hint">Uma foto em ângulo 3/4 (de lado e acima) dá uma forma 3D bem melhor que frente reta.</span>
+            {imageAI && (
+              <button
+                type="button"
+                className={`chip-btn${make34 ? " on" : ""}`}
+                onClick={() => setMake34((v) => !v)}
+                title="Pede para a IA de imagem gerar uma vista 3/4 a partir da foto antes do 3D"
+              >
+                {make34 ? "✓ Vista 3/4 por IA" : "Gerar vista 3/4 por IA"}
+              </button>
+            )}
+          </div>
+        )}
         <textarea
           id="composer-input"
           ref={areaRef}
@@ -405,17 +452,18 @@ export default function Composer({ project, job, sending, onSend }: {
             </button>
           )}
           <div className="spacer" />
-          {files.length > 1 && files.length <= 4 && files.every((f) => !!f.url) && imageAI && (
+          {files.length > 1 && files.length <= 16 && files.every((f) => !!f.url) && (
             <Seg
-              value={multiMode}
+              value={multiMode === "refs" && (!imageAI || files.length > 4) ? "views" : multiMode}
               options={[
-                { value: "refs", label: "1 modelo" },
+                { value: "views", label: "Vistas" },
+                ...(files.length <= 4 && imageAI ? [{ value: "refs" as const, label: "Ref+IA" }] : []),
                 { value: "batch", label: `${files.length} em lote` },
               ]}
               onChange={(v) => setMultiMode(v)}
             />
           )}
-          {files.length > 1 && (!imageAI || files.length > 4 || !files.every((f) => !!f.url)) && (
+          {files.length > 1 && (files.length > 16 || !files.every((f) => !!f.url)) && (
             <span className="att-count">{files.length} modelos</span>
           )}
           <button type="submit" className="send" disabled={!canSend} aria-label="Enviar">

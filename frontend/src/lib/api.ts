@@ -50,12 +50,14 @@ export interface CreateJobOptions {
   title?: string;
   texture_style?: string;
   paint?: string;
+  engine?: string;
 }
 
-export function createJob(file: File | null, opts: CreateJobOptions, refs?: File[]): Promise<Job> {
+export function createJob(file: File | null, opts: CreateJobOptions, refs?: File[], views?: File[]): Promise<Job> {
   const form = new FormData();
   if (file) form.append("file", file);
   for (const r of refs ?? []) form.append("refs", r);
+  for (const v of views ?? []) form.append("views", v);
   for (const [k, v] of Object.entries(opts)) {
     if (v !== null && v !== undefined && v !== "") form.append(k, String(v));
   }

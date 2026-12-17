@@ -24,12 +24,12 @@ from . import projects as projectsmod
 from . import settings as settingsmod
 from . import setup as setupmod
 from . import updates as updatesmod
-from .config import DB_PATH, FRONTEND_DIST, JOBS_DIR, STORAGE_DIR
+from .config import DB_PATH, FRONTEND_DIST, JOBS_DIR, STORAGE_DIR, code_fingerprint
 from .core.db import JobStore
 from .core.events import EventBus
 from .core.pipeline import PIPELINES
 from .core.queue import JobQueue
-from .jobs_api import register as register_job_routes
+from .jobs_api import live_rig_types, register as register_job_routes
 from .localonly import LocalOnlyMiddleware
 from .telemetry import GpuProbe, system_snapshot
 from .workers.manager import ManagerConfig, WorkerManager
@@ -43,6 +43,7 @@ class Harness:
         jobs_dir.mkdir(parents=True, exist_ok=True)
         # settings.json and chats/ live here; tests point it at a temp dir
         self.storage_dir = Path(storage_dir) if storage_dir else (STORAGE_DIR if jobs_dir == JOBS_DIR else Path(jobs_dir).parent)
+        self.code = code_fingerprint()  # of the source this process started with
         self.store = JobStore(db_path)
         self.gpu = GpuProbe()
         self.manager = WorkerManager(ManagerConfig(), self.gpu)
@@ -61,6 +62,8 @@ class Harness:
             "worker": self.manager.current_worker,
             "running_job": self.queue.running_job,
             "queued": self.store.count("queued"),
+            "rig_types": list(live_rig_types()),
+            "code": self.code,
         }
 
 

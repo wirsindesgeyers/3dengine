@@ -671,6 +671,74 @@ laterais *perfeitas*, o melhor caso para o 2mv; desenhadas pela IA seriam piores
 trocar o modelo de forma nem gastar chamadas para isso. As referências laterais continuam úteis para a
 *pintura* (4.6), não para a geometria.
 
+Nota de 2026-12-04: o ICP dessa medição partia só de 4 giros e travava em reconstruções achatadas, o que
+inflou a linha frontal. Com a métrica corrigida (12 giros, 8 props), o 2mini fica em ~3,2% na frontal e ~0,86%
+na 3/4: a conclusão se mantém. O seletor best-of-N por profundidade (MoGe-2) foi medido e não entrou; ver
+`PESQUISA_QUALIDADE_3D.md` §2.
+
+### 4.8 Corpos sem patas: o esqueleto `serpent` (2026-12-04)
+
+Os três esqueletos anteriores (humano, ave, quadrúpede) supõem membros. Uma cobra caía no humano
+("virilha não encontrada: usei proporções padrão") ou na ave, e os pesos por calor vazavam de uma volta
+do corpo para a que encosta nela. O quarto arquétipo, em `workers/rig_blender/rig.py`, funciona assim:
+
+- **Linha central por conjuntos de nível geodésicos** (Lazarus & Verroust 1999):
+  - os dois pontos da superfície mais distantes entre si, medidos pela própria superfície (Dijkstra no
+    grafo de vértices soldados), são o focinho e a ponta da cauda;
+  - anéis de mesma distância fatiam o corpo, e os centroides dos anéis traçam a coluna, mesmo enrolada,
+    porque a distância corre pela pele e não pelo ar entre voltas encostadas;
+  - a ponta mais grossa é a cabeça;
+  - o pescoço é o ponto mais fino logo atrás do bojo da cabeça.
+- **Detecção no `auto`**:
+  - comprimento ≥ 7× a espessura e ≥ 2,2× a altura;
+  - menos de 4% da superfície fora de 2,4× o raio da fatia (patas saltam desse teste);
+  - roda antes do quadrúpede, exceto com `preset` `character` ou `roblox`;
+  - a IA de visão também pode responder `serpent`, mas só a nota dela é usada: as juntas são medidas.
+- **Ossos**:
+  - `Head` + `Body01..BodyNN`, com N entre 14 e 28, cerca de um osso a cada 25° de curvatura da cobra
+    deitada (uma cobra enrolada precisa de mais);
+  - duas correntes saem do meio do corpo (~43% a partir da cabeça, perto do centro de massa): a da frente
+    aponta para a cabeça, a de trás para a cauda. Levantar um osso da frente ergue tudo à frente dele
+    (dar o bote), e a onda do rastejar balança as duas metades em torno do meio, no lugar.
+- **Pele pela posição ao longo da coluna**, não pela distância no espaço: cada vértice tem um parâmetro t
+  geodésico de 0 a 1, e o peso mistura (smoothstep) os dois ossos vizinhos em t. Pedaços soltos (olhos,
+  presas) pegam o t do vértice mais próximo. Não usa calor.
+- **Animações**:
+  - `Walk` e `Run`: marcha serpenoide (Hirose), em que o ângulo de cada junta é uma senoide que corre da
+    cabeça para a cauda;
+  - `Sidewinding` (onda lateral + onda vertical defasada em 90°) e `Concertina` (compressão/extensão em sanfona);
+  - antes da onda, a marcha desfaz as curvas da pose em que o modelo foi gerado, mas só da parte deitada
+    (um pescoço erguido fica como foi feito) e no máximo 35° por junta;
+  - a raiz desliza para o centro do corpo ficar parado;
+  - também: `Idle`, `Attack` (recua em S e dá o bote), `Hit`, `LookAround`, `Fall` (morre de barriga para
+    cima) e `RangeOfMotion`;
+  - as poses feitas à mão citam a frente do corpo como "F1..F4" e se espalham por quantos ossos houver.
+- **Imagem das poses**: vista de cima, a 58° de elevação, porque a cobra se move no chão.
+- **Export Unreal**: `BodyNN` vira `spine_NN`.
+
+Correção que vale para qualquer corpo deitado: o proxy de voxels dos pesos por calor tinha o voxel
+proporcional só à altura. Numa cobra de 3 m com 15 cm de altura isso dava milhões de voxels, e o Blender
+ficou mais de 40 min sem terminar. Agora o voxel segue `max(altura, maior extensão / 2)`; humanos e
+quadrúpedes não mudam.
+
+Medido com `backend/bench/research/serpent/eval_rig.py`: cada clipe avaliado a cada 2 quadros.
+
+- `estir.` = pior aresta ÷ comprimento em repouso.
+- `rasgo` = arestas que passam de 1,5×.
+- `vaz.` = vértices que se movem diferente dos vizinhos.
+
+| Corpo | Antes: esqueleto escolhido | Antes: estir. / rasgo / vaz. | Agora: ossos | Agora: estir. / rasgo / vaz. |
+|---|---|---|---|---|
+| Cobra em S (sintética) | humano (sem detectar) | 31,7× / 3,75% / 0,55% | 16 | 1,45× / 0% / 0% |
+| Cobra enrolada, voltas encostadas | ave | 21,0× / 6,44% / 1,96% | 27 | 2,2× / 1,34% / 0,28% |
+| Cobra gerada (gpt-image-2 + 2mini) | humano (sem detectar) | 10,6× / 5,15% / 0,11% | 30 | 2,27× / 1,71% / 0% |
+
+Com os mesmos ossos da coluna, só trocando a pele por calor, a cobra enrolada vai a 29× / 6,8% / 4,7%.
+O que resta de rasgo na enrolada é geométrico: o lado de dentro de uma volta apertada foi modelado
+comprimido e estica ao desenrolar. A recomendação é gerar a cobra esticada em S, vista de cima em 3/4.
+Os três modelos antigos com rig que ainda têm a malha de entrada (um humano, dois quadrúpedes) continuam detectados como antes, com o mesmo
+número de ossos.
+
 ---
 
 ## 5. Plano em fases

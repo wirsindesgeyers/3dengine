@@ -34,6 +34,17 @@ export interface MeshMetrics {
   /** Newer rigs: each clip with its group, whether it loops and its length (30 fps frames). */
   clips?: { name: string; group: string; loop: boolean; frames: number }[];
   bones?: number;
+  rig_type?: string;
+  rig_quality?: {
+    stretch_max?: number;
+    torn_pct?: number;
+    bleed_pct?: number;
+    worst_clip?: string;
+    ok?: boolean;
+    retried?: boolean;
+    retry_improved?: boolean;
+    retry_reason?: string;
+  };
   detected?: boolean;
   notes?: string[];
   plan?: { source?: string; note?: string; focus_box?: number[] };
@@ -41,6 +52,7 @@ export interface MeshMetrics {
     coverage?: number;
     iou?: number;
     skipped?: string;
+    camera?: { elev: number; azim: number };
     fidelity?: { silhouette: number; detail?: number; region?: "rosto" | "frente"; score?: number };
     back?: { applied?: boolean; iou?: number; coverage?: number; error?: string };
   };
@@ -94,6 +106,8 @@ export interface UpdateInfo {
 }
 /** "" = multiview diffusion + projected picture; "faces" = each side painted by the image AI. */
 export type Paint = "" | "faces";
+/** Which model turns the picture into 3D; "auto" = Pixal3D for characters/creatures when installed. */
+export type Engine = "auto" | "hunyuan" | "pixal3d";
 
 export interface ProjectSettings {
   target: Target;
@@ -111,6 +125,7 @@ export interface ProjectSettings {
   paint: Paint;
   candidates?: number;
   silhouette_refine?: boolean;
+  engine?: Engine;
   export: string;
 }
 
@@ -203,10 +218,14 @@ export interface Settings {
   vision?: ProviderSettings;
   image: ProviderSettings;
   blender_path: string;
+  pixal3d_path?: string;
   pack: string;
   setup_done: boolean;
   defaults: Record<string, unknown>;
-  status: { llm: boolean; vision?: boolean; image: boolean; blender: string | null };
+  status: {
+    llm: boolean; vision?: boolean; image: boolean; blender: string | null;
+    pixal3d?: { available: boolean; path: string; missing: string[] };
+  };
   catalog: {
     key_providers?: string[];
     llm_providers: string[];
@@ -249,6 +268,8 @@ export const WORKER_LABELS: Record<string, string> = {
   texture_hy3d: "Pintura (textura)",
   texture_faces: "Pintura por face",
   rig_blender: "Esqueleto",
+  pixal3d_gen: "Forma e cor",
+  pixal3d_export: "Malha e textura",
 };
 
 /** The models behind each step, for the technical details. */
@@ -260,6 +281,8 @@ export const WORKER_ENGINES: Record<string, string> = {
   texture_hy3d: "Hunyuan3D-Paint + projeção da imagem",
   texture_faces: "API de imagem, um lado por vez",
   rig_blender: "Blender",
+  pixal3d_gen: "Pixal3D",
+  pixal3d_export: "Pixal3D (o-voxel)",
 };
 
 /** First-run setup (backend/app/setup.py). */

@@ -1,0 +1,9 @@
+name = "pixal3d_gen"
+entry = "main.py"
+external = "pixal3d"   # runs in the Pixal3D install's own venv (backend/app/core/pixal3d.py)
+inputs = ["image/rgba"]
+outputs = ["data/voxels"]
+ram_soft_limit_mb = 11000
+ram_hard_limit_mb = 13000
+timeout_s = 3600
+stall_timeout_s = 900

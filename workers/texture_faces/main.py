@@ -24,6 +24,7 @@ params:
   sheet_pairs   request two 2-panel sheets (front+back, right+left) at higher   [false]
                 resolution instead of one 4-panel sheet
   sheet_path    optional local turnaround sheet image (bypass sheet API call)   [""]
+  view_images   optional {view_name: path} dict from user multi-view upload     [{}]
   reuse_dir     stage dir of an earlier run: its paint_<view>.png are used     [""]
                 instead of new AI calls (same mesh, e.g. to redo the atlas)
   blend         mix the paintings on oblique/curved faces by facing          [true]
@@ -82,10 +83,16 @@ def main(ctx: StageContext) -> dict:
     transfer = p.get("transfer_from")
     sheet_path = str(p.get("sheet_path") or "").strip()
     has_local_sheet = bool(sheet_path and os.path.exists(sheet_path))
+    raw_views = p.get("view_images") or {}
+    user_view_paths = {
+        k: str(v) for k, v in raw_views.items()
+        if k in ("front", "right", "back", "left", "top", "bottom") and v and os.path.exists(str(v))
+    }
+    has_user_views = bool(user_view_paths)
     sheet_paint = bool(p.get("sheet_paint", True))
     sheet_min_iou = float(p.get("sheet_min_iou", 0.90))
     sheet_pairs = bool(p.get("sheet_pairs", False))
-    need_ai = not p.get("dry_run") and not transfer and not p.get("reuse_dir")
+    need_ai = not p.get("dry_run") and not transfer and not p.get("reuse_dir") and not has_user_views
     if need_ai:
         from _sdk import ai
 
@@ -111,10 +118,14 @@ def main(ctx: StageContext) -> dict:
             stats.append({"view": views[k].name, "share": round(views[k].share, 3), "ai": False, "transferred": True})
         ctx.log(f"pintura transferida de {os.path.basename(os.path.dirname(transfer))}")
 
-    # side sheet: 1 (or 2) landscape call draws every straight side consistently
+    # side sheet: user multi-view photos, local sheet, or 1-2 AI turnaround calls
     panels: dict[str, np.ndarray] = {}
     sheet_calls = 0
-    if (has_local_sheet or (img_cfg is not None and p.get("turnaround"))) and not transfer:
+    if has_user_views and not transfer:
+        for vname, vpath in user_view_paths.items():
+            panels[vname] = np.asarray(Image.open(vpath).convert("RGBA"))
+        ctx.log(f"vistas do usuário: {', '.join(sorted(panels))}")
+    elif (has_local_sheet or (img_cfg is not None and p.get("turnaround"))) and not transfer:
         from turnaround import ORDER, PAIR_ORDERS, PROMPT, match_panels, pair_prompt, split_sheet
 
         ctx.progress(4, label="Desenhando as laterais", step=2, total=3)
@@ -166,10 +177,12 @@ def main(ctx: StageContext) -> dict:
             ctx.log(f"folha de referência falhou: {e}", level="warn")
 
     if panels:
+        from turnaround import match_panels
+
         straight_sils = {
             views[k].name: tpl_cache[k][1]
             for k in views_used
-            if " " not in views[k].name and views[k].name in ("front", "right", "back", "left")
+            if " " not in views[k].name and views[k].name in ("front", "right", "back", "left", "top")
         }
         panels, panel_fixes = match_panels(panels, straight_sils)
         for msg in panel_fixes:
@@ -183,7 +196,7 @@ def main(ctx: StageContext) -> dict:
         ctx.check_cancel()
         ctx.progress(5 + 80 * n / max(1, len(ai_order)), label="Pintando cada lado", step=2, total=3,
                      msg=f"{_pt(vw.name)} ({n + 1}/{len(ai_order)})")
-        if img_cfg is None and not reuse_dir and not has_local_sheet:
+        if img_cfg is None and not reuse_dir and not has_local_sheet and not has_user_views:
             paintings[k] = np.where(sil[..., None], tpl, 255).astype(np.uint8)
             stats.append({"view": vw.name, "share": round(vw.share, 3), "ai": False})
             continue
@@ -191,13 +204,24 @@ def main(ctx: StageContext) -> dict:
 
         panel = panel_for(vw.name, panels)
         reuse = os.path.join(reuse_dir, _paint_name(vw.name)) if reuse_dir else ""
-        if reuse and os.path.exists(reuse) and (not has_local_sheet or panel is None):
+        if reuse and os.path.exists(reuse) and not has_user_views and (not has_local_sheet or panel is None):
             old = np.asarray(Image.open(reuse).convert("RGB"))
             if old.shape[:2] == sil.shape:
                 paintings[k] = old
                 first = old if first is None else first
                 stats.append({"view": vw.name, "share": round(vw.share, 3), "ai": True, "reused": True})
                 continue
+
+        if has_user_views and panel is not None:
+            aligned_panel, view_iou = _align(panel, sil)
+            paintings[k] = aligned_panel
+            Image.fromarray(aligned_panel).save(ctx.out(_paint_name(vw.name)))
+            if first is None:
+                first = aligned_panel
+            stats.append({"view": vw.name, "share": round(vw.share, 3), "ai": False,
+                          "from_user_view": True, "iou": round(view_iou, 3), "tries": 0})
+            ctx.log(f"{vw.name}: vista do usuário projetada (IoU {view_iou:.3f})")
+            continue
 
         rejected_iou = None
         if panel is not None and sheet_paint:
@@ -223,6 +247,9 @@ def main(ctx: StageContext) -> dict:
                     continue
 
         if img_cfg is None:
+            if has_user_views:
+                # Leave uncovered slanted/top views for _base_color palette fill from user PNGs
+                continue
             paintings[k] = np.where(sil[..., None], tpl, 255).astype(np.uint8)
             entry = {"view": vw.name, "share": round(vw.share, 3), "ai": False}
             if rejected_iou is not None:
@@ -272,7 +299,7 @@ def main(ctx: StageContext) -> dict:
             x0, y0 = np.floor(pts.min(0)).astype(int) - pad
             x1, y1 = np.ceil(pts.max(0)).astype(int) + pad
             box = (max(0, x0), max(0, y0), min(AI_N, max(x1, x0 + 2)), min(AI_N, max(y1, y0 + 2)))
-            dens = 1.0 if k in ai_order else 0.25  # a plain-color side needs few texels
+            dens = 1.0 if (k in ai_order and (not has_user_views or views[k].name in user_view_paths or " " not in views[k].name)) else 0.25
             parts.append((k, group, box, dens))
             rects.append(((box[2] - box[0]) * dens, (box[3] - box[1]) * dens))
     s, pos = pack(rects, T, pad=2)
@@ -335,6 +362,7 @@ def main(ctx: StageContext) -> dict:
         "sheet_paint": bool(panels and sheet_paint),
         "sheet_views": sheet_views,
         "sheet_rejected": sheet_rejected,
+        "user_views": sorted(user_view_paths) if has_user_views else [],
         "atlas_scale": round(float(s), 3),
         "size_bytes": os.path.getsize(out),
         "dimensions_m": [round(float(v), 4) for v in (hi - lo)],

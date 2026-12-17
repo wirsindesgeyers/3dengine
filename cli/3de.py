@@ -20,13 +20,17 @@ The server must be running (`3de up` starts it); set ENGINE3D_URL to use another
     3de job <job>                      details of one model
     3de jobs [-p <projeto>]            recent models
     3de look <job> [--out pasta]       save the pictures of a model: a render of the 3D in 4 views,
-                                       the picture it was built from, references, rig poses
+                                       a face close-up (characters), the base picture, references, rig poses
+    3de variation <job> --count 3 --no-rig --wait
+                                       several seeds from the same picture, renders saved to pick from
+    3de compare <job> <job> [...]      save the 4-view renders of several models side by side to choose
     3de clean / retexture / edit / rig / stylize / reprocess / quality / variation <job>
                                        direct structured edits (no LLM chat indirection)
     3de chat <job> "deixa o braço mais grosso"   ask the app's AI to change a model
     3de get <job> --fmt roblox --out pasta       download the model
     3de fetch <url> [--out pasta]      download a picture from the web (inspiration/reference)
     3de mcp-config                     print MCP server config for Claude/Cursor/Codex/etc.
+    3de install-skill                  install/update the agent skill (cli/SKILL.md) in ~/.claude/skills
     3de cancel <job> / 3de delete <job> --yes
 
 Add --json to any command to get the raw server answer.
@@ -35,6 +39,7 @@ Add --json to any command to get the raw server answer.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import mimetypes
 import os
@@ -57,8 +62,11 @@ FORMATS = ("glb", "gltf", "obj", "fbx", "stl", "ply", "usdz", "roblox", "godot",
 TARGETS = ("roblox", "godot", "unity", "unreal", "print3d", "free")
 TEX_STYLES = ("none", "psx", "pixel", "lowres")
 KINDS = ("character", "creature", "object", "lowpoly", "roblox", "print3d")
-RIG_TYPES = ("auto", "humanoid", "bird", "quadruped")
+RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent")
 MAX_FETCH_MB = 25
+ENGINES = ("auto", "hunyuan", "pixal3d")
+ENGINE_HELP = ("motor 3D: auto (Pixal3D para personagem/criatura com textura, se instalado), hunyuan (padrão), "
+               "pixal3d (melhor em rosto, lados e costas; pior em objeto chapado e texto; 3-8 min)")
 DETAIL = {"normal": 256, "medio": 320, "alto": 380}  # octree resolution of the shape model
 # one visual choice sets texture, retro style, weight, faceting and shape detail together
 # (mirrors backend/app/projects.py LOOKS)
@@ -216,11 +224,40 @@ def job_line(j: dict) -> str:
     return f'{j["id"]}  {progress_text(j):<10}  {(j.get("title") or j.get("input_name") or "")[:60]}  ({ago(j.get("created_at"))})'
 
 
+def code_fingerprint() -> str:
+    """Hash of the backend source on disk (mirrors backend/app/config.py): the running server reports
+    the one it started with."""
+    digest = hashlib.sha1()
+    root = ROOT / "backend" / "app"
+    for f in sorted(root.rglob("*.py")):
+        digest.update(f.relative_to(root).as_posix().encode())
+        digest.update(f.read_bytes().replace(b"\r\n", b"\n"))
+    return digest.hexdigest()[:12]
+
+
+def paid_ai(job: dict) -> list[str]:
+    """What this job asked an external (paid) AI for (mirrors _paid_ai in backend/app/mcp_server.py)."""
+    spent: list[str] = []
+    for s in (job.get("result") or {}).get("stages") or []:
+        worker, data = s.get("worker"), s.get("data") or {}
+        if worker == "ai_image" and s.get("outcome", "ok") == "ok":
+            spent.append("IA de imagem: desenhou ou editou a imagem base")
+        elif worker == "texture_faces" and data.get("ai_calls"):
+            spent.append(f"IA de imagem: {data['ai_calls']} chamada(s) pintando lados")
+        elif worker == "texture_hy3d" and (data.get("reference") or {}).get("back"):
+            spent.append("IA de imagem: desenhou as costas")
+        elif worker == "rig_blender" and (data.get("vision_calls") or data.get("vision_rig")):
+            spent.append("IA de visão: refinou o esqueleto")
+    return spent
+
+
 def job_summary(j: dict) -> str:
     lines = [f'{j["id"]}  {j.get("title") or ""}', f"  estado: {progress_text(j)}", f'  pipeline: {j.get("pipeline")}']
     if j.get("project_id"):
         lines.append(f'  projeto: {j["project_id"]}')
     p = j.get("params") or {}
+    if p.get("engine") == "pixal3d":
+        lines.append("  motor: Pixal3D")
     if p.get("parent_job") or p.get("source_job"):
         lines.append(f'  veio de: {p.get("parent_job") or p.get("source_job")}')
     if j.get("error"):
@@ -244,6 +281,8 @@ def job_summary(j: dict) -> str:
             lines.append(f'  esqueleto: {m["bones"]} ossos; animações: {", ".join(clips)}')
         for n in m.get("notes") or []:
             lines.append(f"  nota: {n}")
+    if paid_ai(j):
+        lines.append(f'  IA paga usada: {"; ".join(paid_ai(j))}')
     if r.get("model_url"):
         lines.append(f'  modelo: {BASE}{r["model_url"]}')
     if j.get("status") == "done":
@@ -326,9 +365,14 @@ def cmd_status(args) -> int:
     lines = [f"servidor: {BASE} (no ar)",
              f'GPU: {s.get("gpu") or "?"}' + (f' · VRAM {s["vram_used_mb"]}/{s["vram_total_mb"]} MB' if s.get("vram_total_mb") else ""),
              f'IA de conversa: {"ok" if st.get("llm") else "não configurada"} · IA de imagem: {"ok" if st.get("image") else "não configurada (criar por texto não funciona)"} · Blender: {"ok" if st.get("blender") else "não achado"}']
+    p3d = st.get("pixal3d") or {}
+    lines.append("Pixal3D (segundo motor): " + ("instalado em " + p3d["path"] if p3d.get("available") else "não instalado (docs/PIXAL3D.md)"))
     lines += [f"rodando: {job_line(j)}" for j in running] or ["rodando: nada"]
     if queued:
         lines.append(f"na fila: {len(queued)}")
+    if s.get("code") != code_fingerprint():
+        lines.append("AVISO: o servidor no ar foi iniciado com um código diferente do que está no disco. "
+                     "Reinicie (feche a janela do servidor e rode `3de up`).")
     out(args, {"system": s, "settings": st, "running": running, "queued": len(queued)}, "\n".join(lines))
     return 0
 
@@ -445,6 +489,8 @@ def cmd_project_new(args) -> int:
         settings["look"] = args.visual
     if args.texture_style:
         settings["texture_style"] = "" if args.texture_style == "none" else args.texture_style
+    if args.engine:
+        settings["engine"] = args.engine
     p = api("POST", "/api/projects", {"name": args.name, "settings": settings})
     out(args, p, f'projeto criado: {p["id"]}  {p["name"]} ({p["settings"]["target"]})')
     return 0
@@ -478,6 +524,8 @@ def cmd_project_update(args) -> int:
         settings["candidates"] = args.candidates
     if args.silhouette_refine is not None:
         settings["silhouette_refine"] = args.silhouette_refine
+    if args.engine:
+        settings["engine"] = args.engine
     if settings:
         body["settings"] = settings
     if not body:
@@ -515,38 +563,73 @@ def local_file(src: str, save_to: str | None) -> Path:
     return f
 
 
+_VIEW_PREFIX_RX = re.compile(
+    r"^(front|frente|frontal|back|costas|tr[aá]s|traseir[ao]|rear|right|direit[ao]|"
+    r"left|esquerd[ao]|top|topo|cima|bottom|baixo|base|threequarter|34|3_4|3-4|iso)[:=](.+)$",
+    re.I,
+)
+
+
+def _split_view_spec(spec: str) -> tuple[str | None, str]:
+    m = _VIEW_PREFIX_RX.match(spec.strip())
+    return (m.group(1).lower(), m.group(2).strip()) if m else (None, spec.strip())
+
+
 def cmd_create(args) -> int:
-    """Three ways in:
+    """Four ways in:
     - reference + text (default): --ref pictures (or the positional one) + --prompt; the image AI
       redraws them as one clean front view, which becomes the 3D model;
+    - multi-view (`--view`): 2..16 photos/renders from different angles projected directly onto the 3D model;
     - direct: only a picture (or --direct): it becomes the model as it is;
     - text only: --prompt with --text-only (small local 3D models do poorly from words alone)."""
     refs = list(args.ref or [])
+    raw_views = list(args.view or [])
     direct = bool(args.source) and (args.direct or not args.prompt)
-    if args.source and not direct:
+    if args.source and not direct and not raw_views:
         refs.insert(0, args.source)
     is_geo_arg = args.visual == "geometrico"
-    if refs and not args.prompt and not is_geo_arg:
-        raise CliError("referências precisam de --prompt dizendo o que criar a partir delas")
-    if not args.source and not refs:
-        if not args.prompt:
-            raise CliError("passe --ref <imagem/url> --prompt \"o que criar\" (ou uma imagem pronta para usar direto)")
-        # geometrico generates a hard-surface reference and paints each face orthogonally
-        proj_preview = project_of(args.project)
-        is_geo = is_geo_arg or (
-            args.visual is None and (proj_preview.get("settings") or {}).get("paint") == "faces"
-        )
-        if not args.text_only and not is_geo:
-            raise CliError("sem imagem de referência o modelo sai fraco. Ache 1-3 referências e use "
-                           "--ref <arquivo|url> (repetível) com o --prompt, use --visual geometrico para objetos duros, "
-                           "ou acrescente --text-only")
-    if len(refs) > 4:
-        raise CliError("no máximo 4 referências")
+    if raw_views:
+        if len(raw_views) > 16:
+            raise CliError("no máximo 16 imagens em --view")
+        if refs or args.direct:
+            raise CliError("--view multivista não combina com --ref ou --direct")
+    else:
+        if refs and not args.prompt and not is_geo_arg:
+            raise CliError("referências precisam de --prompt dizendo o que criar a partir delas")
+        if not args.source and not refs:
+            if not args.prompt:
+                raise CliError("passe --ref <imagem/url> --prompt \"o que criar\", --view <imagem>, ou uma imagem pronta para usar direto")
+            # geometrico generates a hard-surface reference and paints each face orthogonally
+            proj_preview = project_of(args.project)
+            is_geo = is_geo_arg or (
+                args.visual is None and (proj_preview.get("settings") or {}).get("paint") == "faces"
+            )
+            if not args.text_only and not is_geo:
+                raise CliError("sem imagem de referência o modelo sai fraco. Ache 1-3 referências e use "
+                               "--ref <arquivo|url> (repetível) com o --prompt, passe --view para multivista, "
+                               "use --visual geometrico para objetos duros, ou acrescente --text-only")
+        if len(refs) > 4:
+            raise CliError("no máximo 4 referências")
     project = project_of(args.project)
     fields = create_params(project.get("settings") or {})
     fields["project_id"] = project["id"]
     files: list[tuple[str, Path]] = []
-    if direct:
+    if raw_views:
+        vlabels: list[str | None] = []
+        if args.source:
+            raw_views.insert(0, args.source)
+        for spec in raw_views:
+            lbl, path_or_url = _split_view_spec(spec)
+            f = local_file(path_or_url, args.save_to)
+            if f.suffix.lower() not in IMAGE_EXTS:
+                raise CliError(f"vista não é imagem: {f.name}")
+            files.append(("views", f))
+            vlabels.append(lbl)
+        if any(vlabels):
+            fields["view_labels"] = json.dumps(vlabels)
+        if args.prompt:
+            fields["description"] = args.prompt
+    elif direct:
         file = local_file(args.source, args.save_to)
         ext = file.suffix.lower()
         if ext not in IMAGE_EXTS | MESH_EXTS:
@@ -554,6 +637,15 @@ def cmd_create(args) -> int:
         if ext in MESH_EXTS:
             fields["texture"] = False  # a mesh has no picture to paint from
             fields["paint"] = ""
+        elif fields.get("paint") == "faces":  # "as it is" must not turn into a paid redraw by a project default
+            if args.visual == "geometrico":
+                raise CliError("--visual geometrico redesenha a imagem com a IA de imagem (paga): passe-a como "
+                               "--ref com --prompt, ou escolha outro visual")
+            fields["paint"] = ""
+            print("aviso: o visual geometrico do projeto não foi aplicado (ele redesenharia a imagem com IA paga)",
+                  file=sys.stderr)
+        if not getattr(args, "ai_back", None):
+            fields["ai_back"] = False
         if args.prompt:
             fields["description"] = args.prompt  # with the picture used as is, the text only describes it
         fields.pop("style", None)
@@ -600,17 +692,28 @@ def cmd_create(args) -> int:
         fields["ai_rig"] = args.ai_rig
     if args.style is not None:
         fields["style"] = args.style
+    if getattr(args, "ai_back", None) is not None:
+        fields["ai_back"] = args.ai_back
     if args.sheet_paint is not None:
         fields["sheet_paint"] = args.sheet_paint
     if args.candidates is not None:
         fields["candidates"] = args.candidates
     if args.silhouette_refine is not None:
         fields["silhouette_refine"] = args.silhouette_refine
+    if getattr(args, "engine", None):
+        fields["engine"] = args.engine
+    elif fields.get("engine") == "pixal3d" and (
+        not fields["texture"] or fields.get("paint") or raw_views or any(f.suffix.lower() in MESH_EXTS for _, f in files)
+    ):
+        fields["engine"] = "auto"  # a project default that this creation cannot use
     if not fields["texture"]:
         fields.pop("texture_style", None)
         fields["ai_back"] = False
         fields.pop("sheet_paint", None)
-    how = f" · {len(files)} referência(s)" if fields.get("guide") else ""
+    how = (
+        f" · {len(files)} vista(s)" if raw_views
+        else (f" · {len(files)} referência(s)" if fields.get("guide") else "")
+    )
     fields["note"] = args.note or (f"(via 3de{how}) {args.prompt}" if args.prompt else f"(via 3de) {files[0][1].name}")
     body, ctype = multipart(fields, files)
     raw, _ = request("POST", "/api/jobs", body, ctype, timeout=300)
@@ -671,6 +774,15 @@ def cmd_look(args) -> int:
             saved.append({"label": "RENDER DO 3D (frente | 3/4 de cima | lado direito | costas)", "path": str(f)})
         except CliError as e:
             warn = f"(sem render do 3D: {e})"
+        close = args.closeup
+        if close is None:  # a face is a few pixels in the full views
+            close = (j.get("params") or {}).get("preset") in ("character", "creature") or bool((r.get("metrics") or {}).get("rig_type"))
+        if close and not warn:
+            try:
+                f = download(f'/api/jobs/{j["id"]}/render?part=closeup', dest / "render_rosto_frente_34.png", timeout=240)
+                saved.append({"label": "CLOSE do terço de cima (rosto): frente | 3/4", "path": str(f)})
+            except CliError as e:
+                warn = f"(sem close-up: {e})"
     for label, u in urls:
         path = u.split("?")[0]
         if path in seen:
@@ -794,7 +906,50 @@ def cmd_variation(args) -> int:
     body: dict = {}
     if args.candidates is not None:
         body["candidates"] = args.candidates
-    return _run_action(args, "variation", body)
+    if args.engine:
+        body["engine"] = args.engine
+    if args.rig is not None:
+        body["rig"] = args.rig
+    if args.count == 1:
+        return _run_action(args, "variation", body)
+    ids = [api("POST", f"/api/jobs/{args.job}/actions/variation", body, timeout=300)["id"] for _ in range(args.count)]
+    if not args.wait:
+        out(args, {"job_ids": ids}, f'{len(ids)} variações na fila: {" ".join(ids)}\n  quando terminarem: 3de compare {" ".join(ids)}')
+        return 0
+    return compare(args, ids, None)
+
+
+def compare(args, ids: list[str], dest_dir: str | None) -> int:
+    """Waits for the jobs and saves the 4-view render of each one, lettered, in one folder."""
+    deadline = time.time() + args.timeout
+    dest = Path(dest_dir or ROOT / "storage" / "look" / ("comparar_" + "_".join(i[:6] for i in ids)))
+    dest.mkdir(parents=True, exist_ok=True)
+    rows, lines = [], []
+    for letter, job_id in zip("ABCDEF", ids):
+        j = wait_job(job_id, max(1.0, deadline - time.time()))
+        metrics = (j.get("result") or {}).get("metrics") or {}
+        row = {"row": letter, "id": job_id, "status": j["status"], "seed": (j.get("params") or {}).get("seed"),
+               "tris": metrics.get("tris"), "paid_ai": paid_ai(j), "render": None}
+        text = f'{letter}  {job_id}  {j["status"]}  seed {row["seed"]}  {row["tris"] or "?"} tris'
+        if j["status"] == "done":
+            try:
+                row["render"] = str(download(f"/api/jobs/{job_id}/render", dest / f"{letter}_{job_id}.png", timeout=240))
+                text += f'\n     {row["render"]}'
+            except CliError as e:
+                text += f"\n     sem render: {e}"
+        elif j.get("error"):
+            text += f'\n     {j["error"]}'
+        rows.append(row)
+        lines.append(text)
+    lines.append("abra os renders (frente | 3/4 de cima | lado direito | costas), compare lados e costas e fique com o melhor")
+    out(args, rows, "\n".join(lines))
+    return 0 if all(r["status"] == "done" for r in rows) else 1
+
+
+def cmd_compare(args) -> int:
+    if not 2 <= len(args.jobs) <= 6:
+        raise CliError("passe de 2 a 6 modelos")
+    return compare(args, args.jobs, args.out)
 
 
 def cmd_mcp_config(args) -> int:
@@ -809,6 +964,23 @@ def cmd_mcp_config(args) -> int:
     else:
         text = json.dumps(payload, indent=2, ensure_ascii=False)
     out(args, payload, text)
+    return 0
+
+
+def cmd_install_skill(args) -> int:
+    """Copies cli/SKILL.md where the agent looks for skills; a different previous version is kept as .bak."""
+    base = Path(args.dir).expanduser() if args.dir else Path.home() / ".claude" / "skills"
+    dest = base / "3dengine" / "SKILL.md"
+    text = (ROOT / "cli" / "SKILL.md").read_text(encoding="utf-8").replace("<pasta-do-3dengine>", str(ROOT))
+    backup = None
+    if dest.is_file() and dest.read_text(encoding="utf-8") != text:
+        backup = dest.with_name(f'SKILL.{time.strftime("%Y%m%d-%H%M%S")}.bak')
+        backup.write_bytes(dest.read_bytes())
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(text, encoding="utf-8", newline="\n")
+    out(args, {"path": str(dest), "backup": str(backup) if backup else None},
+        f"skill instalada: {dest}" + (f"\n  versão anterior guardada em: {backup}" if backup else "")
+        + "\n  abra uma conversa nova na IA para ela valer")
     return 0
 
 
@@ -865,6 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="visual padrão: realista, jogo, psx, lowpoly, geometrico (objetos duros, pintado por face), pixel, forma")
     p.add_argument("--texture-style", choices=TEX_STYLES)
     tristate(p, "rig", "esqueleto para animar")
+    p.add_argument("--engine", choices=ENGINES, help=ENGINE_HELP)
 
     p = add("project-update", cmd_project_update, "atualiza ajustes padrão de um projeto")
     p.add_argument("project", nargs="?", help="id ou nome do projeto (padrão: o usado por último)")
@@ -880,6 +1053,7 @@ def main(argv: list[str] | None = None) -> int:
     tristate(p, "silhouette-refine", "ajustar contorno da malha à silhueta da imagem (padrão: ligada)")
     tristate(p, "rig", "esqueleto para animar")
     tristate(p, "ai-back", "costas desenhadas por IA")
+    p.add_argument("--engine", choices=ENGINES, help=ENGINE_HELP)
 
     p = add("jobs", cmd_jobs, "lista os modelos recentes")
     p.add_argument("-p", "--project")
@@ -894,6 +1068,9 @@ def main(argv: list[str] | None = None) -> int:
                         "como está; também aceita malha (glb/obj/…)")
     p.add_argument("--ref", action="append", metavar="IMAGEM|URL",
                    help="imagem de referência (repita até 4); a IA de imagem redesenha a partir delas + --prompt")
+    p.add_argument("--view", action="append", metavar="[LADO:]IMAGEM|URL",
+                   help="vista multivista do usuário (repita até 16; ex.: --view front:a.png --view right:b.png). "
+                        "Classifica ângulos, compara 2mini × 2mv e projeta os PNGs direto nas faces sem IA de imagem")
     p.add_argument("--prompt", help="o que criar (com referências: o que tirar delas e o que mudar)")
     p.add_argument("--direct", action="store_true", help="usar a imagem como está; o --prompt só descreve")
     p.add_argument("--text-only", action="store_true", help="aceitar criar só por texto, sem referência")
@@ -912,13 +1089,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--height", type=float, help="altura real em metros")
     p.add_argument("--style", help="sobrescreve o estilo do projeto (só para texto)")
     p.add_argument("--save-to", help="pasta para salvar a imagem baixada de uma URL")
-    p.add_argument("--rig-type", choices=RIG_TYPES, help="tipo de esqueleto: auto, humanoid, bird (ave/galinha), quadruped")
+    p.add_argument("--rig-type", choices=RIG_TYPES, help="tipo de esqueleto: auto, humanoid, bird (ave/galinha), quadruped, serpent (cobra/minhoca, sem patas)")
     p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8; padrão 3 no geometrico, 1 nos outros)")
     tristate(p, "ai-rig", "camada de IA de visão no rigging (padrão: ligada quando configurada)")
+    tristate(p, "ai-back", "costas desenhadas pela IA de imagem (paga)")
     tristate(p, "sheet-paint", "folha única como textura no modo geometrico (padrão: ligada)")
     tristate(p, "silhouette-refine", "ajustar contorno da malha à silhueta da imagem (padrão: ligada)")
     tristate(p, "rig", "esqueleto para animar")
     tristate(p, "flat", "visual facetado")
+    p.add_argument("--engine", choices=ENGINES, help=ENGINE_HELP)
     waiting(p)
 
     p = add("wait", cmd_wait, "acompanha um job até terminar")
@@ -935,6 +1114,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job")
     p.add_argument("--out")
     p.add_argument("--no-render", action="store_true", help="não renderizar o 3D (mais rápido)")
+    tristate(p, "closeup", "render ampliado do rosto (padrão: ligado em personagem, criatura e modelo com esqueleto)")
 
     p = add("get", cmd_get, "baixa o modelo")
     p.add_argument("job")
@@ -968,7 +1148,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = add("rig", cmd_rig, "cria ou refaz esqueleto automático (humanoide, ave/galinha ou quadrúpede) e animações")
     p.add_argument("job")
-    p.add_argument("--rig-type", choices=RIG_TYPES, help="auto (detecta), humanoid, bird (ave/galinha), quadruped")
+    p.add_argument("--rig-type", choices=RIG_TYPES, help="auto (detecta), humanoid, bird (ave/galinha), quadruped, serpent (cobra/minhoca, sem patas)")
     p.add_argument("--arm-lift", choices=("normal", "low"))
     p.add_argument("--region", action="append", help="x0,y0,x1,y1:follow (ex.: 0.1,0.2,0.4,0.6:not_arms)")
     p.add_argument("--no-rigid-islands", action="store_true")
@@ -1001,10 +1181,23 @@ def main(argv: list[str] | None = None) -> int:
     p = add("variation", cmd_variation, "gera outra semente a partir da mesma imagem")
     p.add_argument("job")
     p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8)")
+    p.add_argument("--engine", choices=ENGINES[1:], help="refazer no outro motor (padrão: o do modelo)")
+    p.add_argument("--count", type=int, choices=(1, 2, 3, 4), default=1,
+                   help="várias sementes de uma vez; com --wait salva os renders para escolher")
+    p.add_argument("--no-rig", dest="rig", action="store_false", default=None,
+                   help="variações sem esqueleto (faça o rig só na escolhida)")
     waiting(p)
+
+    p = add("compare", cmd_compare, "salva os renders de 2 a 6 modelos para comparar e escolher")
+    p.add_argument("jobs", nargs="+")
+    p.add_argument("--out", help="pasta (padrão: storage/look/comparar_...)")
+    p.add_argument("--timeout", type=float, default=1800, help="segundos esperando os que faltam")
 
     p = add("mcp-config", cmd_mcp_config, "mostra a configuração pronta para ligar o MCP em IAs")
     p.add_argument("--client", choices=("generic", "claude-code", "codex"), default="generic")
+
+    p = add("install-skill", cmd_install_skill, "instala/atualiza a skill do agente (cli/SKILL.md) em ~/.claude/skills")
+    p.add_argument("--dir", help="outra pasta de skills")
 
     p = add("cancel", cmd_cancel, "cancela um job")
     p.add_argument("job")

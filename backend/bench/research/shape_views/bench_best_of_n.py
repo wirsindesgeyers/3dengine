@@ -172,12 +172,54 @@ def collect() -> None:
     print("saved", out_json, flush=True)
 
 
+EXTRA_SEEDS = [4, 5, 6, 7]
+VIEW_DIRS = {"threequarter": "seeds", "front": "seeds_front", "persp": "seeds_persp"}
+
+
+def extend() -> None:
+    """Grow every Poly Haven split to 8 seeds and add the held-out perspective split (Phase B)."""
+    from PIL import Image
+
+    from metrics import compare, load_gt, norm
+
+    pipe, torch = _load_pipeline()
+    out_json = HERE / "results" / "candidates_gt.json"
+    data = json.loads(out_json.read_text(encoding="utf-8"))
+    assets = sorted(os.path.basename(d) for d in glob.glob(str(HERE / "views" / "*")))
+    for split, folder in VIEW_DIRS.items():
+        out = HERE / "results" / folder
+        out.mkdir(parents=True, exist_ok=True)
+        for aid in assets:
+            img_path = HERE / "views" / aid / f"{split}.png"
+            entry = data.setdefault(split, {}).setdefault(aid, {"image": str(img_path), "candidates": []})
+            have = {c["seed"] for c in entry["candidates"]}
+            img = Image.open(img_path).convert("RGBA")
+            gt = load_gt(aid)
+            for seed in SEEDS + EXTRA_SEEDS:
+                if seed in have:
+                    continue
+                glb = out / f"{aid}_{seed}.glb"
+                t = time.perf_counter()
+                mesh = pipe(image=img, num_inference_steps=5, guidance_scale=5.0, octree_resolution=256,
+                            num_chunks=20000, generator=torch.Generator("cuda").manual_seed(seed),
+                            output_type="trimesh", enable_pbar=False)[0]
+                torch.cuda.synchronize()
+                gen_s = round(time.perf_counter() - t, 2)
+                mesh.export(glb)
+                entry["candidates"].append({"seed": seed, "mesh": str(glb), "gen_s": gen_s, **compare(gt, norm(mesh))})
+            out_json.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            print(f"[{split}]", aid, [(r["seed"], r["chamfer"]) for r in entry["candidates"]], flush=True)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--collect", action="store_true")
+    ap.add_argument("--extend", action="store_true", help="8 seeds per split + the perspective split")
     args = ap.parse_args()
     if args.collect:
         collect()
+    if args.extend:
+        extend()
 
 
 if __name__ == "__main__":

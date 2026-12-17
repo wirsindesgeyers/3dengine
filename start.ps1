@@ -19,6 +19,20 @@ if (-not (Test-Path "backend/.venv")) {
   exit 1
 }
 
+# Keep frontend/dist fresh when source files changed while developing or after pulls
+$distIndex = "frontend/dist/index.html"
+if (Test-Path "frontend/node_modules") {
+  $latestSrc = Get-ChildItem -Path "frontend/src", "frontend/index.html" -Recurse -File |
+    Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+  $needBuild = (-not (Test-Path $distIndex)) -or ($latestSrc -and $latestSrc.LastWriteTimeUtc -gt (Get-Item $distIndex).LastWriteTimeUtc)
+  if ($needBuild) {
+    Write-Host "Recompilando interface atualizada..." -ForegroundColor Yellow
+    Push-Location frontend
+    npm run build
+    Pop-Location
+  }
+}
+
 $url = "http://127.0.0.1:$Port"
 if (-not $NoBrowser) {
   # opens the browser as soon as the server answers

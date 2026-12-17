@@ -19,6 +19,7 @@ from fastapi.routing import APIRoute, APIWebSocketRoute
 
 from app import jobs_api, projects
 from app import mcp_server as mcpmod
+from app.core import pixal3d
 from app.main import Harness, create_app
 from test_queue_api import TEST_PIPELINES, dummy_spec
 
@@ -103,6 +104,9 @@ CLI_ACTION_COMMANDS: dict[str, str] = {
 CREATE_JOB_PARAM_TO_MCP: dict[str, str] = {
     "file": "reference_images",
     "refs": "reference_images",
+    "views": "views",
+    "view_labels": "views",
+    "engine": "engine",
     "prompt": "prompt",
     "preset": "kind",
     "focus_box": "focus_box",
@@ -244,6 +248,7 @@ def test_backend_mcp_and_cli_domain_enums_are_in_sync():
     assert set(get_args(mcpmod.TextureStyleName)) == {s or "none" for s in projects.TEXTURE_STYLES} == set(cli.TEX_STYLES)
     assert set(get_args(mcpmod.ExportFormatName)) == set(jobs_api.EXPORT_FORMATS) == set(cli.FORMATS)
     assert set(get_args(mcpmod.RigTypeName)) == set(jobs_api.RIG_TYPES) == set(cli.RIG_TYPES)
+    assert set(get_args(mcpmod.EngineName)) == set(pixal3d.ENGINES) == set(cli.ENGINES)
     assert mcpmod.DETAIL_RESOLUTIONS == cli.DETAIL
 
 

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createProject, deleteProject, updateProject } from "../../lib/api";
-import { KINDS, LOOKS, TARGETS, WEIGHTS, lookOf, type LookFields } from "../../lib/presets";
+import { ENGINES, ENGINE_HINT, KINDS, LOOKS, TARGETS, WEIGHTS, lookOf, type LookFields } from "../../lib/presets";
 import { useStore } from "../../lib/store";
 import type { ProjectSettings, Target } from "../../lib/types";
 import { Disclosure } from "../../ui/Controls";
@@ -22,6 +22,7 @@ const blank = (target: Target = "roblox"): Draft => ({
   height_m: null,
   ai_back: false,
   faithful: true,
+  engine: "auto",
   ...TARGET_DEFAULTS(target),
 });
 
@@ -32,6 +33,7 @@ export default function ProjectDialog() {
   const openProject = useStore((s) => s.openProject);
   const showToast = useStore((s) => s.showToast);
   const imageAI = useStore((s) => !!s.settings?.status.image);
+  const pixal3d = useStore((s) => !!s.settings?.status.pixal3d?.available);
   const [name, setName] = useState("");
   const [draft, setDraft] = useState<Draft>(blank());
   const [height, setHeight] = useState("");
@@ -46,7 +48,7 @@ export default function ProjectDialog() {
     if (state.mode === "edit" && project) {
       const { export: _e, ...rest } = project.settings;
       setName(project.name);
-      setDraft({ ...rest, texture_style: rest.texture_style ?? "", paint: rest.paint ?? "", candidates: rest.candidates ?? 1, silhouette_refine: rest.silhouette_refine ?? true });
+      setDraft({ ...rest, texture_style: rest.texture_style ?? "", paint: rest.paint ?? "", candidates: rest.candidates ?? 1, silhouette_refine: rest.silhouette_refine ?? true, engine: rest.engine ?? "auto" });
       setHeight(rest.height_m ? String(rest.height_m) : "");
     } else {
       setName("");
@@ -158,6 +160,14 @@ export default function ProjectDialog() {
               <Row label="Tipo">
                 <KindPicker value={draft.kind} onPick={(kind, rig) => set(rig === null ? { kind } : { kind, rig })} />
               </Row>
+              {pixal3d && (
+                <>
+                  <Row label="Motor">
+                    <Seg value={draft.engine ?? "auto"} options={ENGINES} onChange={(v) => set({ engine: v })} />
+                  </Row>
+                  <p className="hint">{ENGINE_HINT[draft.engine ?? "auto"]}</p>
+                </>
+              )}
               <div className="toggles">
                 <Toggle checked={draft.rig} onChange={(v) => set({ rig: v })} label="Esqueleto para animar" hint="Para personagens e criaturas de pé" />
               </div>

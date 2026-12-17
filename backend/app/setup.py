@@ -27,7 +27,7 @@ from fastapi import Body, FastAPI, HTTPException
 
 from . import settings as settingsmod
 from .config import ENVS_DIR, FRONTEND_DIST, REPO_ROOT, STORAGE_DIR, WORKERS_DIR
-from .core import packs
+from .core import packs, pixal3d
 from .workers.manager import python_of_venv
 
 MODELS_DIR = STORAGE_DIR / "models"
@@ -153,6 +153,11 @@ def checks(h, settings: dict, hw: dict, pack_id: str) -> list[dict]:
     add("blender", "Blender 4.x", bool(blender), blender or "não encontrado",
         "Opcional: necessário para esqueleto, animações e exportar FBX/OBJ/Roblox/Godot. "
         "Instale o Blender 4.5 LTS ou informe o caminho em Ajustes.", required=False)
+    p3d = pixal3d.status(settings)
+    add("pixal3d", "Pixal3D (segundo motor)", p3d["available"],
+        p3d["path"] if p3d["available"] else "não instalado",
+        "Opcional: personagens e criaturas com cor também nos lados e nas costas. Veja docs/PIXAL3D.md.",
+        required=False)
     llm = settingsmod.ai.llm_config(settings)
     add("llm", "Assistente de IA", bool(llm), f"{llm['provider']} · {llm['model']}" if llm else "desligado",
         "Opcional: entende pedidos como \"foca no rosto\" e conversa para editar. Configure em Ajustes.", required=False)

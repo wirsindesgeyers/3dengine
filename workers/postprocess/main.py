@@ -12,6 +12,7 @@ params:
                (and those that are a cylinder or a sphere are fitted to one)
   symmetry     with planar: average left and right halves (mirror twins)    [false]
   drop_debris  delete small pieces floating away from the body          [true]
+  max_hole_share  cap holes whose rim is shorter than this share of the diagonal [0.1]
   image        optional reference image path for silhouette refinement    [null]
   silhouette_refine  fit camera and align outer silhouette contour        [false]
 
@@ -44,8 +45,15 @@ def main(ctx: StageContext) -> dict:
     mesh.merge_vertices()
     mesh.update_faces(mesh.nondegenerate_faces())
     mesh.remove_unreferenced_vertices()
+    holes = 0
     if not mesh.is_watertight:
         trimesh.repair.fill_holes(mesh)
+    if not mesh.is_watertight:
+        from holes import cap_small_holes
+
+        v, f, holes = cap_small_holes(mesh.vertices, mesh.faces, float(p.get("max_hole_share", 0.1)))
+        if holes:
+            mesh = trimesh.Trimesh(v, f, process=False)
     debris = 0
     if p.get("drop_debris", True):  # specks and blobs the shape model left floating around the body
         from _sdk.debris import debris_mask
@@ -154,6 +162,7 @@ def main(ctx: StageContext) -> dict:
         "verts": int(len(mesh.vertices)),
         "tris_in": tris_in,
         "debris_removed": debris,
+        "holes_capped": holes,
         "watertight": bool(mesh.is_watertight),
         "size_bytes": os.path.getsize(out),
         "dimensions_m": [round(float(v), 4) for v in (hi - lo)],

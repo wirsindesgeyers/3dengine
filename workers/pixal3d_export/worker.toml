@@ -1,0 +1,9 @@
+name = "pixal3d_export"
+entry = "main.py"
+external = "pixal3d"
+inputs = ["data/voxels"]
+outputs = ["mesh/glb"]
+ram_soft_limit_mb = 10000
+ram_hard_limit_mb = 13000
+timeout_s = 900
+stall_timeout_s = 600

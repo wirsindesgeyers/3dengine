@@ -154,7 +154,7 @@ Pelo terminal (`3de`), você também pode gerar, inspecionar e ajustar diretamen
 3de --help
 ```
 
-`cli/SKILL.md` ensina um agente de IA a usar tanto o fluxo da CLI quanto as regras de qualidade.
+`cli/SKILL.md` ensina um agente de IA a usar tanto o fluxo da CLI quanto as regras de qualidade. Junto vêm skills de esqueleto, ateliê (câmera livre, animações e pesos via `view_model`), animação e textura em `cli/skills/`; `3de install-skill` instala todas e o MCP as serve (`read_skill`, `3dengine://skill/*`) para harnesses sem skills.
 
 ### Segundo motor (opcional): Pixal3D
 

@@ -52,9 +52,10 @@ PARAMS = json.loads(open(argv[2], encoding="utf-8").read()) if len(argv) > 2 els
 CLIP_GROUP = {
     "Idle": "move", "Walk": "move", "Run": "move", "Fly": "move", "Jump": "move", "Crouch": "move",
     "Sidewinding": "move", "Concertina": "move",
-    "Attack": "action", "Kick": "action", "Hit": "action", "Fall": "action", "RangeOfMotion": "test",
+    "Attack": "action", "Kick": "action", "Hit": "action", "Fall": "action", "Land": "action", "Sit": "move",
+    "RangeOfMotion": "test",
 }
-ONE_SHOT = {"Fall"}
+ONE_SHOT = {"Fall", "Jump", "Land", "Attack", "Kick", "Hit"}  # the rest loop
 
 
 def log(msg: str) -> None:
@@ -103,6 +104,13 @@ VISION_CALLS: list[bool] = []  # every paid request, also one whose answer a ret
 
 
 def _run_vision_rig(ctx: RigContext, cam):
+    guidance = ctx.params.get("guidance")
+    if isinstance(guidance, dict) and guidance:
+        # the calling agent already looked at the model and says where things are: same schema as the vision AI's
+        # answer, validated and clamped the same way, but free (no request is made)
+        log(f"guidance from the agent: type={guidance.get('rig_type')}, joints={len(guidance.get('joints') or {})}, "
+            f"wing_boxes={list((guidance.get('wing_boxes') or {}).keys())}, regions={len(guidance.get('extra_regions') or [])}")
+        return guidance
     req = str(ctx.params.get("rig_type") or "auto").lower()
     preset = str(ctx.params.get("preset") or "").lower()
     if not ctx.params.get("ai_rig", True) or cam is None:
@@ -152,7 +160,7 @@ def _choose_retry(first_res: dict, base_params: dict, cached_vision: dict | None
     if not base_params.get("auto_retry", True) or not base_params.get("animations", True):
         return None
     rt = first_res.get("rig_type")
-    if first_res.get("vision_rig") and rt != "serpent":
+    if first_res.get("vision_rig") and rt != "serpent" and not base_params.get("guidance"):
         return ({**base_params, "ai_rig": False}, None, "sem ajustes da IA de visão")
     if rt == "serpent":
         if base_params.get("serpent_skin") == "heat":
@@ -232,7 +240,14 @@ def _run_attempt(params: dict, cached_vision: dict | None, *, use_cached_vision:
     regions_done = apply_regions(wctx, (rig_info.get("extra_regions") or []) + (params.get("regions") or []))
     if regions_done:
         log(f"regions: {', '.join(regions_done)}")
-    wctx.write_weights(np.where(np.abs(wctx.W - wctx.W_START).sum(1) > 1e-6)[0], wctx.W_START)
+    changed = np.where(np.abs(wctx.W - wctx.W_START).sum(1) > 1e-6)[0]
+    seam_passes = int(params.get("seam_smooth_passes", 4))
+    if len(changed) and seam_passes > 0:
+        # the clean-ups hand weight from one bone to another in blocks: blur the edge of what they changed
+        # so the skin has no hard seam there
+        smooth_weights_along_edges(wctx, passes=seam_passes, only=changed, rings=3, write=False)
+        changed = np.where(np.abs(wctx.W - wctx.W_START).sum(1) > 1e-6)[0]
+    wctx.write_weights(changed, wctx.W_START)
     smooth_passes = int(params.get("smooth_weights_passes", 0))
     if smooth_passes > 0:
         smoothed = smooth_weights_along_edges(wctx, passes=smooth_passes)
@@ -256,7 +271,11 @@ def _run_attempt(params: dict, cached_vision: dict | None, *, use_cached_vision:
     scene = bpy.context.scene
 
     if params.get("animations", True):
-        anim = AnimBuilder(rig, ctx.H, low_lift=(params.get("arm_lift") == "low"))
+        neutral_fn = getattr(arch, "neutral_pose", None)
+        neutral = neutral_fn(ctx, rig_info) if neutral_fn else {}
+        if neutral:
+            log(f"pose: {rig_info['pose']['arms']} ({rig_info['pose']['arm_angle_deg']}); clips start from the arms hanging")
+        anim = AnimBuilder(rig, ctx.H, low_lift=(params.get("arm_lift") == "low"), neutral_dirs=neutral)
         actions, pose_frames = arch.clips(ctx, rig_info, anim)
         AnimBuilder.finish_actions(actions)
 
@@ -341,10 +360,13 @@ def _run_attempt(params: dict, cached_vision: dict | None, *, use_cached_vision:
         "height": round(float(ctx.H), 4),
         "joints": {k: [round(x, 4) for x in v[:]] for k, v in joints.items() if isinstance(v, Vector)},
         "body_map": {k: round(v, 5) for k, v in ctx.MAP.items()},
+        "side_map": {k: round(v, 5) for k, v in ctx.SMAP.items()},
+        "guided": bool(params.get("guidance")),
         "poses": [n for n, _ in pose_frames] if actions else [],
         "loose_pieces": int(islands_n[0]),
         "regions": regions_done,
         "arm_lift": params.get("arm_lift") or "normal",
+        **({"body_pose": rig_info["pose"]} if rig_info.get("pose") else {}),
         **({"rig_quality": rig_quality} if rig_quality is not None else {}),
     }
     return res, vision_data

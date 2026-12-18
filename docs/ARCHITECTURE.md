@@ -315,7 +315,32 @@ run_stage(main)
 - O worker chama o Blender headless (`rig.py`, Blender 4.5).
 - Juntas a partir da silhueta frontal, com 1000 linhas amostradas por pontos na superfície:
   - pernas: rastreadas dos pés até o gancho, ignorando fios estreitos (cabelo);
-  - braços: rastreados da mão ao ombro.
+  - braços: rastreados da mão ao ombro;
+  - braços abertos (T/A-pose): rastreados de fora para dentro como um **tubo** no espaço 3D
+    (`track_open_arm`): fatias em X, agrupadas por altura; só conta fatia tão funda quanto alta e pequena nas
+    duas medidas, então aba de chapéu, capa e asa não são confundidas com braço. Não precisa ver as pernas.
+- A pose em que o modelo veio sai em `body_pose` (`t_pose` | `a_pose` | `arms_down` | `arms_up` | `unknown`).
+  Num modelo com braços abertos os clipes partem de uma **pose neutra** (braços para baixo): `AnimBuilder`
+  recebe `neutral_dirs` e escreve toda rotação por cima dela (`PP` = pose que o pai já carrega); sem isso
+  Walk/Run girariam o braço em torno do próprio eixo. Braço colado ao corpo ganha `warnings` no MCP.
+- Limpeza dos pesos (`rig_weights.py`, `humanoid.py`): `_separate_arms`, `connected_limbs`, `_shoulder_blend`,
+  `rigid_islands`. `SkinContext.write_weights` busca o vertex group **pelo nome** a cada escrita: os handles
+  guardados no `__init__` ficam velhos depois do `DATA_TRANSFER` e, com eles, nenhuma limpeza chegava ao `.glb`
+  (o `cut_bridges` julgava uns pesos e o arquivo levava outros). Regras que a validação em malhas reais exigiu:
+  - membro feito de peças soltas (braço, antebraço e mão separados) não é vazamento nem é congelado: peça que
+    cruza uma articulação (≥2 ossos com ≥25% do peso) mantém os pesos; peça rígida (chapéu, espada) segue o
+    **osso que já é dono dela**, não o vértice de corpo mais próximo (que é o torso);
+  - o que as limpezas mudaram é suavizado nas bordas (`seam_smooth_passes`, 4 passes, 3 anéis, só nas arestas):
+    sem isso o peso entregue em bloco cria uma costura dura que estica;
+  - em T/A-pose, peso de braço acima do pescoço é vazamento (aba de chapéu) e volta para `Head`;
+  - braços medidos com comprimentos muito diferentes (>1,8×) indicam escudo/espada na mão enganando a medida:
+    o `_shoulder_blend` é pulado em vez de colar o braço no ombro errado.
+- Clipes do humanoide: `Idle` (respira, cotovelos soltos, peso que passa de um pé a outro), `Walk` (8 poses por
+  ciclo: joelho dobra na passada, pé acompanha, cotovelo dobra para a frente, quadril gira contra os ombros, o
+  corpo sobe e desce), `Run`, `Jump`, `Land` (absorve a queda e levanta), `Crouch`, `Sit` (coxas para a frente,
+  pelve uma coxa mais baixa), gestos (`Wave`, `Point`, `Cheer`, `Nod`, `HeadShake`, `LookAround`, `Dance`),
+  ações (`Attack`, `Kick`, `Hit`, `Fall`) e `RangeOfMotion` (teste). `loop` é falso em `Jump`, `Land`, `Attack`,
+  `Kick`, `Hit` e `Fall` (acontecem uma vez); o resto repete.
 - Armature com nomes estilo R15.
 - Os pesos são calculados num proxy voxel-remesh escalado ×(20/H), onde o heat weighting funciona, e
   transferidos com `DATA_TRANSFER`.
@@ -331,8 +356,8 @@ run_stage(main)
   - LLM: Anthropic (`claude-opus-5-5`), OpenAI, Gemini, ou compatível OpenAI (Ollama/LM Studio);
   - imagem: OpenAI `gpt-image-1` ou Gemini `gemini-2.5-flash-image`.
 - `storage/settings.json` guarda as chaves. A API devolve as chaves mascaradas (`••••1234`).
-- Texto→3D: o worker `ai_image` reescreve a ideia num prompt de vista frontal, fundo branco e A-pose
-  para personagens, e gera a imagem. Em seguida vêm `bg_remove → shape → postprocess → textura`.
+- Texto→3D: o worker `ai_image` reescreve a ideia num prompt de vista frontal, fundo branco e **T-pose**
+  para personagens (`pose`: `tpose` | `apose`; imagem enviada + `pose` = redesenho pago da mesma personagem), e gera a imagem. Em seguida vêm `bg_remove → shape → postprocess → textura`.
   Pipelines `text_to_3d[_tex]`.
 - Chat de edição (`backend/app/chat.py`, `POST /api/jobs/{id}/chat`):
   - o LLM escolhe uma ação: retexture, edit_image, variation, reprocess, quality, rig ou none;
@@ -740,6 +765,15 @@ Os três modelos antigos com rig que ainda têm a malha de entrada (um humano, d
 número de ossos.
 
 ---
+
+### 4.9 O agente dentro da plataforma (2026-12-18)
+
+O agente (MCP, CLI, qualquer harness) julga e corrige um modelo sem abrir o app:
+
+- **`view_model` / `POST /api/jobs/{id}/view`**: `workers/render_blender/view.py` (Blender headless, Workbench) renderiza o `.glb` pronto de qualquer ângulo, em qualquer quadro de qualquer clip, com pose de ossos do agente e sombreado `textured | clay | weights | skeleton`. O backend valida o pedido antes de abrir o Blender (`backend/app/view_spec.py`), junta os quadros numa folha com rótulos e guarda em `jobs/<id>/view/<hash>.png` (hash = pedido + arquivo do modelo + script). A resposta traz `bones` (posição 0..1 na mesma grade do `inspect_rig`) e `clips`.
+- **`inspect_rig` + `guidance`** (seção do rig): juntas em 0..1, achados automáticos e correção gratuita.
+- **Skills**: `cli/SKILL.md` + `cli/skills/*/SKILL.md` (esqueleto, ateliê, animação, textura). `3de install-skill` instala todas; o MCP as serve como recursos `3dengine://skill/*` e pela ferramenta `read_skill`.
+- Textura, costas e lados: o Hunyuan preenche o que nenhuma vista cobriu (≈40–45 % do atlas em personagem) com uma média das cores vizinhas, e desligar o `delight` não muda isso (medido na mesma imagem, 2026-12-18); o Pixal3D gera esses lados de verdade. Por isso personagem e criatura vão para o Pixal3D no modo auto.
 
 ## 5. Plano em fases
 

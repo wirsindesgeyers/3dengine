@@ -30,7 +30,7 @@ The server must be running (`3de up` starts it); set ENGINE3D_URL to use another
     3de get <job> --fmt roblox --out pasta       download the model
     3de fetch <url> [--out pasta]      download a picture from the web (inspiration/reference)
     3de mcp-config                     print MCP server config for Claude/Cursor/Codex/etc.
-    3de install-skill                  install/update the agent skill (cli/SKILL.md) in ~/.claude/skills
+    3de install-skill                  install/update the agent skill set (cli/SKILL.md + cli/skills/*) in ~/.claude/skills
     3de cancel <job> / 3de delete <job> --yes
 
 Add --json to any command to get the raw server answer.
@@ -65,6 +65,7 @@ KINDS = ("character", "creature", "object", "lowpoly", "roblox", "print3d")
 RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent")
 MAX_FETCH_MB = 25
 ENGINES = ("auto", "hunyuan", "pixal3d")
+POSES = ("auto", "tpose", "apose", "keep")
 ENGINE_HELP = ("motor 3D: auto (Pixal3D para personagem/criatura com textura, se instalado), hunyuan (padrão), "
                "pixal3d (melhor em rosto, lados e costas; pior em objeto chapado e texto; 3-8 min)")
 DETAIL = {"normal": 256, "medio": 320, "alto": 380}  # octree resolution of the shape model
@@ -366,7 +367,9 @@ def cmd_status(args) -> int:
              f'GPU: {s.get("gpu") or "?"}' + (f' · VRAM {s["vram_used_mb"]}/{s["vram_total_mb"]} MB' if s.get("vram_total_mb") else ""),
              f'IA de conversa: {"ok" if st.get("llm") else "não configurada"} · IA de imagem: {"ok" if st.get("image") else "não configurada (criar por texto não funciona)"} · Blender: {"ok" if st.get("blender") else "não achado"}']
     p3d = st.get("pixal3d") or {}
-    lines.append("Pixal3D (segundo motor): " + ("instalado em " + p3d["path"] if p3d.get("available") else "não instalado (docs/PIXAL3D.md)"))
+    lines.append("Pixal3D (segundo motor): " + ("instalado em " + p3d["path"] if p3d.get("available") else
+                 "não instalado. RECOMENDADO para personagem e criatura (costas e lados nítidos; o motor padrão borra o que a imagem "
+                 f"não mostra). Falta: {', '.join(p3d.get('missing') or ['tudo'])}; ~40 GB, passo a passo em docs/PIXAL3D.md"))
     lines += [f"rodando: {job_line(j)}" for j in running] or ["rodando: nada"]
     if queued:
         lines.append(f"na fila: {len(queued)}")
@@ -700,6 +703,11 @@ def cmd_create(args) -> int:
         fields["candidates"] = args.candidates
     if args.silhouette_refine is not None:
         fields["silhouette_refine"] = args.silhouette_refine
+    if getattr(args, "pose", None):
+        fields["pose"] = args.pose
+        if args.pose in ("tpose", "apose") and direct:
+            print(f"aviso: --pose {args.pose}: a IA de imagem (paga) redesenha a imagem nessa pose antes do 3D; "
+                  "compare o resultado com a sua imagem", file=sys.stderr)
     if getattr(args, "engine", None):
         fields["engine"] = args.engine
     elif fields.get("engine") == "pixal3d" and (
@@ -862,6 +870,14 @@ def cmd_rig(args) -> int:
         body["rig_type"] = args.rig_type
     if args.arm_lift:
         body["arm_lift"] = args.arm_lift
+    if args.guidance is not None:
+        raw = args.guidance.strip()
+        try:
+            path = Path(raw).expanduser()
+            text = path.read_text(encoding="utf-8") if raw and not raw.startswith("{") and path.is_file() else raw
+            body["guidance"] = json.loads(text) if text else {}
+        except (OSError, ValueError) as e:
+            raise CliError(f"--guidance: arquivo .json ou JSON direto ({e})") from None
     if args.region:
         regions = []
         for spec in args.region:
@@ -871,6 +887,46 @@ def cmd_rig(args) -> int:
             regions.append({"box": _parse_box(box_raw), "follow": follow})
         body["regions"] = regions
     return _run_action(args, "rig", body)
+
+
+def cmd_rig_inspect(args) -> int:
+    rep = api("GET", f"/api/jobs/{args.job}/rig")
+    text = json.dumps(rep, ensure_ascii=False, indent=2)
+    if args.out:
+        dest = Path(args.out).expanduser().resolve()
+        dest.mkdir(parents=True, exist_ok=True)
+        pic = download(rep["skeleton_url"], dest / f"{args.job}_esqueleto.png")
+        text += f"\nimagem do esqueleto (grade 0..1, juntas com nome): {pic}"
+    out(args, rep, text)
+    return 0
+
+
+def cmd_view(args) -> int:
+    body: dict = {"size": args.size}
+    if args.views:
+        raw = args.views.strip()
+        body["views"] = json.loads(Path(raw).read_text(encoding="utf-8") if not raw.startswith(("[", "{")) else raw)
+    for key in ("preset", "clip", "frames", "yaw", "elev", "zoom", "shading", "bone", "cols"):
+        if getattr(args, key) is not None:
+            body[key] = getattr(args, key)
+    if args.box:
+        body["box"] = [float(x) for x in args.box.split(",")]
+    if args.pose:
+        pose: dict = {}
+        for item in args.pose:
+            name, _, deg = item.partition("=")
+            pose[name] = [float(x) for x in deg.split(",")]
+        body["pose"] = pose
+    res = api("POST", f"/api/jobs/{args.job}/view", body)
+    dest = Path(args.out).expanduser().resolve() if args.out else Path.cwd() / f"{args.job}_vista.png"
+    if dest.is_dir():
+        dest = dest / f"{args.job}_vista.png"
+    pic = download(res["image_url"], dest)
+    res["saved"] = str(pic)
+    bones = ", ".join(b["name"] for b in res.get("bones") or []) or "(sem esqueleto)"
+    clips = ", ".join(c["name"] for c in res.get("clips") or []) or "(sem animações)"
+    out(args, res, f"vista salva: {pic}\n  ossos: {bones}\n  animações: {clips}")
+    return 0
 
 
 def cmd_stylize(args) -> int:
@@ -968,19 +1024,26 @@ def cmd_mcp_config(args) -> int:
 
 
 def cmd_install_skill(args) -> int:
-    """Copies cli/SKILL.md where the agent looks for skills; a different previous version is kept as .bak."""
+    """Copies the skill set (cli/SKILL.md and cli/skills/*/SKILL.md) where the agent looks for skills; a different
+    previous version is kept as .bak."""
     base = Path(args.dir).expanduser() if args.dir else Path.home() / ".claude" / "skills"
-    dest = base / "3dengine" / "SKILL.md"
-    text = (ROOT / "cli" / "SKILL.md").read_text(encoding="utf-8").replace("<pasta-do-3dengine>", str(ROOT))
-    backup = None
-    if dest.is_file() and dest.read_text(encoding="utf-8") != text:
-        backup = dest.with_name(f'SKILL.{time.strftime("%Y%m%d-%H%M%S")}.bak')
-        backup.write_bytes(dest.read_bytes())
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(text, encoding="utf-8", newline="\n")
-    out(args, {"path": str(dest), "backup": str(backup) if backup else None},
-        f"skill instalada: {dest}" + (f"\n  versão anterior guardada em: {backup}" if backup else "")
-        + "\n  abra uma conversa nova na IA para ela valer")
+    sources = {"3dengine": ROOT / "cli" / "SKILL.md"}
+    for f in sorted((ROOT / "cli" / "skills").glob("*/SKILL.md")):
+        sources[f.parent.name] = f
+    done: list[dict] = []
+    lines: list[str] = []
+    for name, src in sources.items():
+        dest = base / name / "SKILL.md"
+        text = src.read_text(encoding="utf-8").replace("<pasta-do-3dengine>", str(ROOT))
+        backup = None
+        if dest.is_file() and dest.read_text(encoding="utf-8") != text:
+            backup = dest.with_name(f'SKILL.{time.strftime("%Y%m%d-%H%M%S")}.bak')
+            backup.write_bytes(dest.read_bytes())
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8", newline="\n")
+        done.append({"name": name, "path": str(dest), "backup": str(backup) if backup else None})
+        lines.append(f"  {name}: {dest}" + (f" (anterior guardada em {backup})" if backup else ""))
+    out(args, {"skills": done}, "skills instaladas:\n" + "\n".join(lines) + "\n  abra uma conversa nova na IA para elas valerem")
     return 0
 
 
@@ -1098,6 +1161,9 @@ def main(argv: list[str] | None = None) -> int:
     tristate(p, "rig", "esqueleto para animar")
     tristate(p, "flat", "visual facetado")
     p.add_argument("--engine", choices=ENGINES, help=ENGINE_HELP)
+    p.add_argument("--pose", choices=POSES, help="pose dos braços de um personagem que vai ganhar esqueleto: tpose "
+                   "(braços na horizontal, o melhor) ou apose. Com uma imagem, a IA de imagem (PAGA) redesenha o "
+                   "mesmo personagem nessa pose antes do 3D; com texto, ele já sai em T-pose; keep = não mexer")
     waiting(p)
 
     p = add("wait", cmd_wait, "acompanha um job até terminar")
@@ -1154,7 +1220,30 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-rigid-islands", action="store_true")
     p.add_argument("--no-animations", action="store_true")
     p.add_argument("--no-ai-rig", action="store_true", help="desliga análise multimodal por visão e usa só detecção geométrica")
+    p.add_argument("--guidance", help="sua leitura das juntas, de graça (sem IA de visão): arquivo .json ou JSON direto, "
+                   "ex.: '{\"joints\": {\"elbowL\": {\"u\": 0.8, \"v\": 0.4}}}' (pegue as juntas em `rig-inspect`; {} remove)")
     waiting(p)
+
+    p = add("rig-inspect", cmd_rig_inspect, "julga o esqueleto: juntas em coordenadas 0..1, achados e como corrigir")
+    p.add_argument("job")
+    p.add_argument("--out", help="pasta onde salvar a imagem do esqueleto desenhado sobre o modelo")
+
+    p = add("view", cmd_view, "câmera do agente: ângulo, quadro de uma animação, pose de ossos, argila, pesos ou esqueleto (PNG)")
+    p.add_argument("job")
+    p.add_argument("--preset", choices=("turntable", "turntable8", "front_back", "clip", "weights"), help="conjunto de câmeras (padrão turntable)")
+    p.add_argument("--views", help="suas câmeras: arquivo .json ou JSON direto, lista de {yaw, elev, zoom, box, clip, frame, pose, shading, bone, label}")
+    p.add_argument("--clip", help="animação para --preset clip (Walk, Idle, Cheer...)")
+    p.add_argument("--frames", type=int, help="imagens ao longo da animação (preset clip; padrão 6)")
+    p.add_argument("--yaw", type=float, help="giro da câmera: 0 frente, 90 lado direito do modelo, 180 costas")
+    p.add_argument("--elev", type=float, help="elevação da câmera em graus")
+    p.add_argument("--zoom", type=float)
+    p.add_argument("--box", help="recorte x0,y0,x1,y1 (0..1) da caixa do modelo, para aproximar rosto, ombro, mão")
+    p.add_argument("--shading", choices=("textured", "clay", "weights", "skeleton"))
+    p.add_argument("--bone", help="osso para shading weights (ex.: LeftUpperArm)")
+    p.add_argument("--pose", action="append", help="osso=rx,ry,rz em graus, repetível (ex.: LeftUpperArm=0,0,80)")
+    p.add_argument("--size", type=int, default=384, help="pixels por quadro (128-768)")
+    p.add_argument("--cols", type=int)
+    p.add_argument("--out", help="arquivo ou pasta do PNG (padrão: ./<job>_vista.png)")
 
     p = add("stylize", cmd_stylize, "aplica ou remove estilo retrô na textura (psx, pixel, lowres, none)")
     p.add_argument("job")
@@ -1196,7 +1285,7 @@ def main(argv: list[str] | None = None) -> int:
     p = add("mcp-config", cmd_mcp_config, "mostra a configuração pronta para ligar o MCP em IAs")
     p.add_argument("--client", choices=("generic", "claude-code", "codex"), default="generic")
 
-    p = add("install-skill", cmd_install_skill, "instala/atualiza a skill do agente (cli/SKILL.md) em ~/.claude/skills")
+    p = add("install-skill", cmd_install_skill, "instala/atualiza o conjunto de skills do agente (cli/SKILL.md e cli/skills/*) em ~/.claude/skills")
     p.add_argument("--dir", help="outra pasta de skills")
 
     p = add("cancel", cmd_cancel, "cancela um job")

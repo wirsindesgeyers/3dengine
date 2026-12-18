@@ -37,7 +37,9 @@ from PIL import ImageDraw
 from pydantic import Field
 
 from . import chat as chatmod
+from . import rig_report
 from .config import IMAGE_EXTS, MESH_EXTS, REPO_ROOT, STORAGE_DIR, code_fingerprint
+from .core import pixal3d
 from .core.pipeline import PIPELINES
 from .jobs_api import EXPORT_FORMATS
 from .projects import LOOKS, TARGETS, create_params
@@ -61,7 +63,9 @@ DetailName = Literal["normal", "medio", "alto"]
 TextureStyleName = Literal["none", "psx", "pixel", "lowres"]
 RemoveBgMode = Literal["auto", "always", "never"]
 RigTypeName = Literal["auto", "humanoid", "bird", "quadruped", "serpent"]
+_BOOT_CODE = code_fingerprint()  # what this MCP process loaded: a later `git pull` makes it differ
 EngineName = Literal["auto", "hunyuan", "pixal3d"]
+PoseName = Literal["auto", "tpose", "apose", "keep"]
 ExportFormatName = Literal["glb", "roblox", "godot", "fbx_lod", "unreal", "fbx", "obj", "gltf", "stl", "ply", "usdz"]
 
 # MCP clients cut long server instructions (Claude Code at 4096 characters): keep this under
@@ -83,7 +87,11 @@ No file path for an attached picture? Ask for it; do not describe it in words in
 
 3. LOOK AT THE PICTURE, THEN SET
 - `kind`: "character" / "creature" for anything alive; "object" otherwise.
-- `rig=True` only for a whole body, standing, limbs apart from the body. A bust or a sitting pose rigs badly.
+- `rig=True` only for a whole body, standing. A bust or a sitting pose rigs badly.
+- POSE of a character you will rig: arms CLEAR of the torso (T-pose best, A-pose ok). Arms against the body fuse
+  with it and the shoulder tears when they lift. LOOK at the picture first: if the arms touch the body, say so
+  and offer `pose='tpose'` (the image AI redraws the same character in a T-pose, then it becomes 3D: PAID,
+  ask first). Characters drawn from text come out in a T-pose. Report `body_pose`/`warnings` of a rigged model.
 - `visual` follows the picture's style: jogo (default, 10k tris), realista (hero, 20k, 2K texture),
   psx / pixel / lowpoly only for that retro look, forma (no colour, 3D printing),
   geometrico (boxy props with panels or text; PAID image AI paints each side).
@@ -97,8 +105,12 @@ Compare every view with the picture and tell the user honestly what is wrong. Un
 - Made-up or deformed part (a tail that was never there, fused limbs): it depends on the seed. Run
   `regenerate_model(job_id, count=3, rig=False)`, pick from the comparison sheet, then `rig_model` the winner.
   No seed is guaranteed: if every candidate repeats it, run another batch or say so.
-- Floating bits: `clean_model`. Stretching in the poses: `rig_model(regions=...)`. Retro look:
-  `stylize_model`. Triangle budget: `reprocess_model`.
+- Floating bits: `clean_model`. Retro look: `stylize_model`. Triangle budget: `reprocess_model`.
+- A SKELETON IS YOURS TO CHECK. Read `rig_findings`, then `inspect_rig(job_id)`: the joints in 0..1 body-map
+  coordinates, the skeleton drawn on it. A joint in the wrong place (a shield taken for an
+  arm, feet off the ground) is fixed free: `rig_model(guidance={'joints': {'elbowL': {'u': .8, 'v': .4}}})`
+  with corrected positions. Stretching shows in motion: `view_model(job_id, preset='clip',
+  clip='Walk')`, `shading='weights'`; fix with `regions`.
 - `retexture_model` and mode="quality" exist only for the default engine.
 
 5. COST. Free: shape, texture, skeleton, style, clean, reprocess, variations of a picture model.
@@ -217,6 +229,21 @@ def _paid_ai(job: dict[str, Any]) -> list[str]:
     return spent
 
 
+def pose_warnings(pose: dict[str, Any]) -> list[str]:
+    """What an agent must tell the user about the pose a rigged humanoid came in (`body_pose` of the skeleton)."""
+    arms = pose.get("arms")
+    if arms == "arms_down":
+        return ["The arms hang against the body: when they lift, skin from the chest follows them (a 'tent' at the "
+                "shoulder). Tell the user. Clean fix: create it again with pose='tpose' (the image AI redraws the same "
+                "character in a T-pose, then it becomes 3D: PAID, ask first) or from a picture with the arms apart."]
+    if arms == "unknown":
+        return ["The arms were not found, so the skeleton uses standard proportions and may not fit. Check the pose "
+                "strip; a picture with the arms held out (pose='tpose') rigs reliably."]
+    if arms == "arms_up":
+        return ["The arms are raised in the picture; the clips assume arms at the sides or out. Prefer pose='tpose'."]
+    return []
+
+
 def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
     res = job.get("result") or {}
     metrics = res.get("metrics") or {}
@@ -240,6 +267,9 @@ def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
         out["paid_ai"] = _paid_ai(job)
     if metrics:
         out["metrics"] = metrics
+    advice = pixal3d.advice_for_job(job)
+    if advice:
+        out["engine_advice"] = advice
     if isinstance(metrics.get("shape_selection"), dict):
         sel = metrics["shape_selection"]
         out["shape_selection"] = {
@@ -272,6 +302,16 @@ def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
         out["rig_type"] = metrics["rig_type"]
     if isinstance(metrics.get("rig_quality"), dict):
         out["rig_quality"] = metrics["rig_quality"]
+    if isinstance(metrics.get("body_pose"), dict):
+        out["body_pose"] = metrics["body_pose"]
+        if warns := pose_warnings(metrics["body_pose"]):
+            out["warnings"] = warns
+    if status == "done" and metrics.get("joints"):
+        if metrics.get("guided"):
+            out["rig_guided"] = True
+        if found := rig_report.rig_findings(metrics):
+            out["rig_findings"] = found
+            out["rig_next"] = "Look at the skeleton with inspect_rig(job_id); correct joints with rig_model(guidance=...)."
     if res.get("model_url"):
         out["model_url"] = res["model_url"]
     if status == "done":
@@ -827,6 +867,31 @@ def create_mcp_server(
             "- **Transient job failure**: Inspect `get_model(job_id)` and call `retry_job(job_id)`.\n"
         )
 
+    def _skill_files() -> dict[str, Path]:
+        """The skill set shipped with the app: the general `3dengine` one plus one folder per topic under cli/skills."""
+        found = {"3dengine": REPO_ROOT / "cli" / "SKILL.md"}
+        for f in sorted((REPO_ROOT / "cli" / "skills").glob("*/SKILL.md")):
+            found[f.parent.name] = f
+        return {n: f for n, f in found.items() if f.is_file()}
+
+    def _skill_text(name: str) -> str:
+        files = _skill_files()
+        if name not in files:
+            raise ToolError(f"No skill named {name!r}. Available: {', '.join(files)}")
+        return files[name].read_text(encoding="utf-8").replace("<pasta-do-3dengine>", str(REPO_ROOT))
+
+    def _skill_reader(skill: str) -> Callable[[], str]:
+        return lambda: _skill_text(skill)
+
+    for _skill_name in _skill_files():
+        _skill_resource = _skill_reader(_skill_name)
+        mcp.resource(
+            f"3dengine://skill/{_skill_name}",
+            name=f"Skill: {_skill_name}",
+            description=f"Agent playbook `{_skill_name}` (same text as the installable Claude skill): when and how to use 3dengine for it.",
+            mime_type="text/markdown",
+        )(_skill_resource)
+
     @mcp.prompt(
         name="create_game_asset",
         title="Create a Game-Ready 3D Asset",
@@ -890,6 +955,10 @@ def create_mcp_server(
             settings = await backend.json_req("GET", "/api/settings") or {}
             setup = await backend.json_req("GET", "/api/setup") or {}
             jobs = await backend.json_req("GET", "/api/jobs?limit=50") or []
+            try:  # the GitHub check is cached on the server for 15 min; a slow network must not block the status
+                update = await backend.json_req("GET", "/api/update", timeout=12.0, ensure_up=False) or {}
+            except Exception:  # noqa: BLE001 - no git, no network, old server: just no update line
+                update = {}
         finally:
             backend.auto_start = prev
         st = settings.get("status") or {}
@@ -897,6 +966,25 @@ def create_mcp_server(
         queued = [_summarize_job(j) for j in jobs if j.get("status") == "queued"]
         pack = next((p for p in setup.get("packs") or [] if p.get("id") == setup.get("pack")), None)
         warnings: list[str] = []
+        p3d = st.get("pixal3d") or {"available": False}
+        if not p3d.get("available"):
+            warnings.append(
+                "Pixal3D (the second engine) is not installed. Characters and creatures come out clearly better with it "
+                "(clean back and sides; the default engine blurs them). Tell the user; what to download is in `pixal3d.install`."
+            )
+        if update.get("supported") and update.get("behind"):
+            titles = "; ".join(c.get("title", "") for c in (update.get("commits") or [])[:3])
+            warnings.append(
+                f"3dengine has {update['behind']} new change(s) on GitHub ({titles}). Tell the user: they update with the "
+                "'Atualizar' button in the app or `3de update --apply` (blocked while a model is generating"
+                + (f" or while tracked files are edited: {', '.join(update.get('dirty') or [])}" if update.get("dirty") else "")
+                + "). After updating, restart this agent session so the MCP server and the skills reload."
+            )
+        if _BOOT_CODE != code_fingerprint():
+            warnings.append(
+                "This MCP server process started before the code on disk changed (an update?): ask the user to restart this "
+                "agent session (or reconnect the `3dengine` MCP server) so new tools and options are loaded."
+            )
         if sys_info.get("code") != code_fingerprint():
             warnings.append(
                 "The running 3dengine server was started from different code than what is on disk: ask the user to "
@@ -916,7 +1004,8 @@ def create_mcp_server(
                 "blender": bool(st.get("blender")),
                 "blender_path": st.get("blender"),
             },
-            "pixal3d": st.get("pixal3d") or {"available": False},
+            "pixal3d": p3d if p3d.get("available") else {**p3d, "install": pixal3d.install_info(p3d if p3d.get("path") else None)},
+            "update": {k: update.get(k) for k in ("supported", "current", "latest", "behind", "last_update") if k in update},
             "setup_ready": bool(setup.get("ready")),
             "active_pack": pack,
             "running": running,
@@ -1119,6 +1208,7 @@ def create_mcp_server(
         wait: Annotated[bool, Field(description="Wait for the GPU job to finish (up to `wait_timeout_s`) and return the 4-view render.")] = True,
         wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true` (default 180s).")] = 180,
         engine: Annotated[EngineName | None, Field(description="3D engine (defaults to the project's): auto = Pixal3D for textured characters/creatures when installed | hunyuan = default engine | pixal3d = second engine (better faces/sides/back, worse flat objects and text; one image, always textured, 3-8 min).")] = None,
+        pose: Annotated[PoseName | None, Field(description="Arm pose of a character that will be rigged. `tpose` (best: arms horizontal) or `apose` (arms ~45 degrees down) with `image`: the image AI REDRAWS that same character in that pose first, then it becomes 3D (PAID: ask the user before; the redraw can change small details, compare it with the picture). With `prompt`/`reference_images`/text only: the picture is drawn in that pose. auto (default): characters drawn from text/references come out in a T-pose; a picture sent as `image` is kept as it is. keep: never change it. Use it whenever the picture's arms touch the body.")] = None,
         ctx: Context | None = None,
     ) -> list[Any]:
         """Create one 3D model and (with wait=True) return its renders.
@@ -1305,6 +1395,12 @@ def create_mcp_server(
         if focus_box is not None:
             fields["focus_box"] = ",".join(str(x) for x in focus_box)
 
+        if pose is not None:
+            if pose in ("tpose", "apose") and (view_items or any(Path(n).suffix.lower() in MESH_EXTS for _, (n, _, _) in upload_files)):
+                raise ToolError("`pose` redraws a picture: it does not apply to `views` (your own pictures) or to a mesh file.")
+            fields["pose"] = pose
+            if pose in ("tpose", "apose") and direct:
+                adjusted.append(f"pose='{pose}': the image AI redraws the picture in that pose first (paid); compare the result with your picture")
         if engine is not None:
             fields["engine"] = engine
         elif fields.get("engine") == "pixal3d" and (
@@ -1393,6 +1489,93 @@ def create_mcp_server(
             save_dir=save_dir,
         )
 
+    @mcp.tool(annotations=RO, structured_output=False)
+    async def inspect_rig(
+        job_id: Annotated[str, Field(description="ID of a rigged model.")],
+    ) -> list[Any]:
+        """Judge a skeleton: its joints in 0..1 body-map coordinates (what `rig_model(guidance=...)` takes back), the
+        skeleton drawn on the model with every joint named, the test poses, and what looks wrong with how to fix it.
+        Free; no Blender run. Look at the pictures: the checks are only what a program can see."""
+        job = await backend.json_req("GET", f"/api/jobs/{job_id}")
+        if job.get("status") != "done":
+            raise ToolError("This model is not finished yet: wait_job(job_id) first.")
+        report = await backend.json_req("GET", f"/api/jobs/{job_id}/rig")  # 409 + reason when it has no skeleton
+        blocks: list[Any] = [json.dumps(report, ensure_ascii=False, indent=2)]
+        try:
+            raw, _ = await backend.bytes_req(f"/api/jobs/{job_id}/rig/skeleton")
+            blocks += ["Skeleton on the model (0..1 grid; green = bones, red = joints with their names)",
+                       Image(data=_to_png_bytes(raw), format="png")]
+        except ToolError as e:
+            blocks.append(f"(skeleton picture unavailable: {e})")
+        poses_url = rig_report.rig_view_url(job, "poses")
+        if poses_url:
+            try:
+                raw, _ = await backend.bytes_req(poses_url)
+                annotated, names = _annotate_poses(raw, ((job.get("result") or {}).get("metrics") or {}).get("poses") or None)
+                blocks += [f"Test poses: {', '.join(names)}", Image(data=annotated, format="png")]
+            except ToolError:
+                pass
+        return blocks
+
+    @mcp.tool(annotations=RO, structured_output=False)
+    async def read_skill(
+        name: Annotated[str | None, Field(description="Skill to read: 3dengine (general), 3dengine-rigging, 3dengine-workbench, 3dengine-animation or 3dengine-texture. Omit to list them.")] = None,
+    ) -> str:
+        """Read a 3dengine playbook (the same text the installable skills and the 3dengine://skill/* resources hold): rigging
+        conventions and joint names, the viewer recipes, animation clips, texture diagnosis. For harnesses without skills."""
+        files = _skill_files()
+        if name is None:
+            out = []
+            for n, f in files.items():
+                head = next((ln[len("description:"):].strip() for ln in f.read_text(encoding="utf-8").splitlines() if ln.startswith("description:")), "")
+                out.append(f"- {n}: {head}")
+            return "\n".join(out)
+        return _skill_text(name)
+
+    @mcp.tool(annotations=RO, structured_output=False)
+    async def view_model(
+        job_id: Annotated[str, Field(description="ID of a finished model.")],
+        preset: Annotated[Literal["turntable", "turntable8", "front_back", "clip", "weights"] | None, Field(description="Ready-made set of cameras. turntable (default): front, 3/4, side, back. turntable8: eight angles. front_back. clip: the camera `yaw` over one cycle of `clip` (needs `clip`, `frames` pictures). weights: bone heat map from front, side and back (needs `bone`). Ignored when `views` is given.")] = None,
+        views: Annotated[list[dict[str, Any]] | None, Field(description="Your own cameras, up to 16, one tile each. Keys: yaw (0 front, 90 the model's right side, 180 back), elev (degrees, default 8), zoom, box [u0,v0,u1,v1] (0..1 crop of the model's box: u from its right to its left, v from top to bottom; same grid as `inspect_rig`), clip + frame (an animation at that frame number), pose {bone: [rx,ry,rz] degrees, added on top of the clip} to test a joint, shading (textured | clay | weights | skeleton), bone (for weights), label.")] = None,
+        clip: Annotated[str | None, Field(description="Animation name for preset=clip (the `clips` of a first call list them, e.g. Walk, Idle, Cheer).")] = None,
+        frames: Annotated[int, Field(ge=2, le=16, description="Pictures along the clip for preset=clip.")] = 6,
+        yaw: Annotated[float, Field(description="Camera yaw for preset=clip.")] = 0,
+        shading: Annotated[Literal["textured", "clay", "weights", "skeleton"] | None, Field(description="Default shading of every camera. clay: grey studio light, shows shape and tears the texture hides. weights: heat map of one bone's skin weights (blue 0 -> red 1): where it pulls. skeleton: the bones drawn inside a ghost body.")] = None,
+        pose: Annotated[dict[str, list[float]] | None, Field(description="Default custom pose for every camera: {bone: [rx, ry, rz] degrees} on top of the clip or the rest pose, e.g. {\"LeftUpperArm\": [0, 0, 80]} to test how a shoulder deforms when the arm goes up.")] = None,
+        bone: Annotated[str | None, Field(description="Bone for shading=weights (names come back in `bones`; e.g. LeftUpperArm).")] = None,
+        elev: Annotated[float | None, Field(ge=-89, le=89, description="Default camera elevation in degrees.")] = None,
+        zoom: Annotated[float | None, Field(gt=0, le=8, description="Default zoom (1 = whole model).")] = None,
+        box: Annotated[list[float] | None, Field(min_length=4, max_length=4, description="Default crop [u0,v0,u1,v1] (0..1) of the model's box, to zoom on a face, a shoulder or a hand.")] = None,
+        size: Annotated[int, Field(ge=128, le=768, description="Pixels per tile.")] = 384,
+        cols: Annotated[int | None, Field(ge=1, le=8, description="Tiles per row.")] = None,
+        save_path: Annotated[str | None, Field(description="Optional file path to also write the PNG to.")] = None,
+    ) -> list[Any]:
+        """Look at a finished model like in a viewer: any angle, any animation frame, a custom bone pose, clay or
+        bone-weight shading, the skeleton inside the body. Free, read-only (Blender, 5-20 s, cached). Use it to catch
+        what the default 4 views hide: a torn shoulder in a pose, a tent over the arm, a bad back, a loose hat. The
+        answer also lists `bones` (with 0..1 positions) and `clips`."""
+        job = await backend.json_req("GET", f"/api/jobs/{job_id}")
+        if job.get("status") != "done":
+            raise ToolError("This model is not finished yet: wait_job(job_id) first.")
+        body: dict[str, Any] = {k: v for k, v in dict(
+            preset=preset, views=views, clip=clip, frames=frames, yaw=yaw, shading=shading, bone=bone, elev=elev,
+            zoom=zoom, box=box, size=size, cols=cols, pose=pose,
+        ).items() if v is not None}
+        res = await backend.json_req("POST", f"/api/jobs/{job_id}/view", json_body=body, timeout=300.0)
+        raw, _ = await backend.bytes_req(res["image_url"])
+        png = _to_png_bytes(raw)
+        if save_path:
+            Path(save_path).expanduser().write_bytes(png)
+        summary = {
+            "bounds": res.get("bounds"), "textured": res.get("textured"), "tris": res.get("tris"),
+            "clips": [f"{c['name']} ({c['start']}-{c['end']})" for c in res.get("clips") or []],
+            "bones": [{"name": b["name"], "parent": b["parent"], "head_uv": b["head_uv"], "weighted": b["weighted"]}
+                      for b in res.get("bones") or []],
+            "views": [v.get("label") or {k: x for k, x in v.items() if k in ("yaw", "elev", "clip", "frame", "shading", "bone")}
+                      for v in res.get("views") or []],
+        }
+        return [json.dumps(summary, ensure_ascii=False), Image(data=png, format="png")]
+
     # ------------------------------------------------------------------ direct refinement actions
     @mcp.tool(annotations=CREATE, structured_output=False)
     async def clean_model(
@@ -1460,6 +1643,7 @@ def create_mcp_server(
         rig_type: Annotated[RigTypeName | None, Field(description="Skeleton archetype: auto (detects humanoid/bird/quadruped/serpent), humanoid (R15), bird (2-legged avian/chicken), quadruped (4-legged), or serpent (limbless snake/worm/eel: 14-28 body bones along the spine, slither gait).")] = None,
         ai_rig: Annotated[bool, Field(description="Use the configured Vision AI layer (if active) to refine skeleton type, joints, wing boxes, and accessories.")] = True,
         regions: Annotated[list[dict[str, Any]] | None, Field(description="Optional skinning fixes from the body_map_grid: [{'box': [x0,y0,x1,y1], 'follow': 'not_arms'|'torso'|'not_legs'|'Head'|'UpperTorso'|'Chest'|'Pelvis'|...}].")] = None,
+        guidance: Annotated[dict[str, Any] | None, Field(description="YOUR reading of where the skeleton belongs, free (no vision AI call; replaces `ai_rig`). Take the joints from `inspect_rig` and correct the wrong ones: {'rig_type'?: 'humanoid'|..., 'joints': {'shoulderL': {'u': 0.62, 'v': 0.31, 'uy'?: 0.5}, ...}, 'wing_boxes'?: {'L': {'u': [a,b], 'v': [a,b], 'uy'?: [a,b]}}, 'extra_regions'?: [{'box': [x0,y0,x1,y1], 'follow': 'Head'}]}. u: 0..1 left-right on the body map (0 = the model's right, 1 = its left), v: 0 top .. 1 bottom, uy: 0 front .. 1 back (omit to keep the depth). Only the joints you send move; the rest stay as measured. Kept for later rigs of this model; pass {} to drop it.")] = None,
         arm_lift: Annotated[Literal["normal", "low"] | None, Field(description="Use 'low' when shoulder accessories/hair stick to arms.")] = None,
         rigid_islands: Annotated[bool, Field(description="Keep disconnected mesh islands moving rigidly as whole pieces.")] = True,
         animations: Annotated[bool, Field(description="Include test/game animations (Idle, Walk, Run, Jump, Crouch, Attack, etc.).")] = True,
@@ -1468,7 +1652,8 @@ def create_mcp_server(
         ctx: Context | None = None,
     ) -> list[Any]:
         """Add or refine an automatic skeleton (humanoid R15, bird/chicken, quadruped, serpent) and animations
-        (requires Blender). With a vision AI configured, ai_rig=True makes a paid call."""
+        (requires Blender). With a vision AI configured, ai_rig=True makes a paid call; `guidance` (your own reading
+        of the joints, from `inspect_rig`) does the same job for free."""
         body: dict[str, Any] = {"animations": animations, "rigid_islands": rigid_islands, "ai_rig": ai_rig}
         if rig_type is not None:
             body["rig_type"] = rig_type
@@ -1478,6 +1663,8 @@ def create_mcp_server(
                 if follow is not None and follow not in chatmod.FOLLOW:
                     raise ToolError(f"Invalid follow target '{follow}'. Allowed: {sorted(chatmod.FOLLOW)}")
             body["regions"] = regions
+        if guidance is not None:
+            body["guidance"] = guidance
         if arm_lift is not None:
             body["arm_lift"] = arm_lift
         job = await backend.json_req("POST", f"/api/jobs/{job_id}/actions/rig", json_body=body)

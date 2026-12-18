@@ -87,7 +87,7 @@ class SkinContext:
                 w = 1.0 / d[row, order[row]] ** 4
                 w /= w.sum()
                 for k, bi in enumerate(order[row]):
-                    self.groups[self.deform[bi].name].add([int(vi)], float(w[k]), "REPLACE")
+                    self.body.vertex_groups[self.deform[bi].name].add([int(vi)], float(w[k]), "REPLACE")
         return int(len(missing))
 
     def torso_bone(self, z: float, y: float | None = None) -> str:
@@ -128,12 +128,14 @@ class SkinContext:
         if not len(rows):
             return
         self.W[rows] /= np.maximum(self.W[rows].sum(1, keepdims=True), 1e-9)
+        # looked up by name every time: the handles made in __init__ go stale once the heat weights were applied
+        groups = {n: self.body.vertex_groups[n] for n in self.NAMES}
         for vi in rows:
             for i, n in enumerate(self.NAMES):
                 if self.W[vi, i] > 1e-4:
-                    self.groups[n].add([int(vi)], float(self.W[vi, i]), "REPLACE")
+                    groups[n].add([int(vi)], float(self.W[vi, i]), "REPLACE")
                 elif before[vi, i] > 0:
-                    self.groups[n].remove([int(vi)])
+                    groups[n].remove([int(vi)])
 
 
 def voxel_heat_weights(wctx: SkinContext) -> bool:
@@ -203,6 +205,7 @@ def connected_limbs(wctx: SkinContext, chains: list[tuple[tuple[str, ...], str, 
     fixed = 0
     W, IDX, V = wctx.W, wctx.IDX, wctx.V
     WELD, NW, E0, E1 = wctx.WELD, wctx.NW, wctx.E0, wctx.E1
+    comp = wctx.components()
     for chain, tip, kind in chains:
         cols = [IDX[n] for n in chain if n in IDX]
         if not cols or tip not in IDX:
@@ -215,6 +218,12 @@ def connected_limbs(wctx: SkinContext, chains: list[tuple[tuple[str, ...], str, 
         reached = tipw > 0.5
         if not reached.any():
             continue
+        # a limb modelled as several loose pieces (upper arm, forearm, hand) is not connected by edges: a piece
+        # that is mostly this limb's own is the limb, not a leak
+        for c in np.unique(comp):
+            members = comp == c
+            if limb_v[members].mean() > 0.5:
+                reached[WELD[members]] = True
         allowed = limb > 0.02
         for _ in range(3000):
             grow = reached[E0] & allowed[E1] & ~reached[E1]
@@ -233,23 +242,24 @@ def connected_limbs(wctx: SkinContext, chains: list[tuple[tuple[str, ...], str, 
 
 
 def rigid_islands(wctx: SkinContext) -> tuple[int, int]:
-    from mathutils.kdtree import KDTree
+    """Loose pieces (a hat, a sword, a bracelet) move rigidly with the one bone that already owns most of them.
 
+    A piece that bends over a joint (an arm or a leg modelled as its own mesh) keeps its weights instead:
+    making it rigid would freeze the limb, and copying the nearest body vertex would glue it to the torso."""
     comp = wctx.components()
     ids, counts = np.unique(comp, return_counts=True)
     loose = ids[counts < 0.1 * wctx.nv]
     if len(loose) == 0 or len(loose) == len(ids):
         return 0, 0
-    body_v = np.where(~np.isin(comp, loose))[0]
-    tree = KDTree(len(body_v))
-    for k, vi in enumerate(body_v):
-        tree.insert(wctx.V[vi], k)
-    tree.balance()
     moved = 0
     for isl in loose:
         verts = np.where(comp == isl)[0]
-        best = min((tree.find(wctx.V[vi]) for vi in verts), key=lambda r: r[2])
-        wctx.W[verts] = wctx.W[body_v[best[1]]]
+        share = wctx.W[verts].sum(0)
+        share = share / max(share.sum(), 1e-9)
+        if int((share >= 0.25).sum()) >= 2:
+            continue
+        wctx.W[verts] = 0.0
+        wctx.W[verts, int(share.argmax())] = 1.0
         moved += len(verts)
     return len(loose), moved
 
@@ -403,8 +413,14 @@ def cut_bridges(wctx: SkinContext, clips: list[str], step: int = 3):
     return int(torn_t.sum()), len(small) - floating
 
 
-def smooth_weights_along_edges(wctx: SkinContext, passes: int = 2, alpha: float = 0.35) -> int:
-    """Diffuse skin weights across connected mesh edges only (never across empty space)."""
+def smooth_weights_along_edges(
+    wctx: SkinContext, passes: int = 2, alpha: float = 0.35, only: np.ndarray | None = None, rings: int = 0,
+    write: bool = True,
+) -> int:
+    """Diffuse skin weights across connected mesh edges only (never across empty space).
+
+    `only` limits the smoothing to those vertices plus `rings` rings of neighbours; the rest keep their weights.
+    `write=False` leaves the result in `wctx.W` for the caller to write."""
     if passes <= 0 or wctx.nv == 0 or not len(wctx.E0):
         return 0
     W, weld, nw = wctx.W, wctx.WELD, wctx.NW
@@ -429,9 +445,22 @@ def smooth_weights_along_edges(wctx: SkinContext, passes: int = 2, alpha: float 
         w_weld /= np.maximum(w_weld.sum(1, keepdims=True), 1e-9)
 
     before = W.copy()
-    W[:] = w_weld[weld]
-    wctx.write_weights(np.arange(wctx.nv), before)
-    return wctx.nv
+    if only is not None:
+        zone = np.zeros(nw, dtype=bool)
+        zone[weld[only]] = True
+        for _ in range(rings):
+            zone[v[zone[u]]] = True
+        new_w = w_weld[weld]
+        keep_v = ~zone[weld]
+        new_w[keep_v] = W[keep_v]
+        W[:] = new_w
+        rows = np.where(~keep_v)[0]
+    else:
+        W[:] = w_weld[weld]
+        rows = np.arange(wctx.nv)
+    if write:
+        wctx.write_weights(rows, before)
+    return len(rows)
 
 
 def evaluate_rig_quality(body, rig, actions: list[str], log_fn) -> dict | None:

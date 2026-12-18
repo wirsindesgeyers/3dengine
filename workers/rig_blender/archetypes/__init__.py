@@ -56,6 +56,9 @@ def _apply_vision(ctx, info: dict, vision_data: dict | None, vision_rt: str | No
             if n not in info["notes"]:
                 info["notes"].insert(0, n)
         info["vision_used"] = bool(vision_rt or applied_j or adj["wing_boxes"] or adj["extra_regions"])
+        if applied_j and info["rig_type"] == "humanoid" and info.get("pose"):
+            # the arms may have moved: the pose the clips start from is read again from the joints that are used
+            info["pose"] = humanoid.pose_report(info["joints"], info.get("detected"))
     return info
 
 

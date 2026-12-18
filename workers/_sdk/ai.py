@@ -446,7 +446,7 @@ _COMMON_SURFACE_AND_SOLIDITY = (
 
 OBJECT_PROMPT_SUFFIX = (
     "Single subject, full body, centered, straight front view facing the camera (a 3/4 view from "
-    f"slightly above for flat things lying down), neutral pose, {_COMMON_SURFACE_AND_SOLIDITY}"
+    f"slightly above for flat things lying down), in the pose asked for above (otherwise neutral), {_COMMON_SURFACE_AND_SOLIDITY}"
 )
 
 PROP_PROMPT_SUFFIX = (
@@ -484,11 +484,41 @@ _QUADRUPED_RX = re.compile(
 )
 
 
-def body_pose_hint(idea: str = "", style: str = "", preset: str = "", rig_type: str = "") -> tuple[str, str]:
-    """Return (pose_hint, camera_rule) tailored to prevent crossed/fused parts before 3D reconstruction."""
+# A humanoid that will be rigged must come out with its arms clear of the body: an arm glued to the torso
+# cannot be told apart from it, and lifting it later drags a piece of the chest along (the "tent" at the shoulder).
+POSE_RULES: dict[str, str] = {
+    "tpose": (
+        "standing upright in a strict T-pose: both arms stretched straight out to the sides, horizontal at shoulder "
+        "height (90 degrees from the torso), elbows and wrists straight, palms facing down, fingers relaxed; legs "
+        "straight and slightly apart, feet pointing forward, head facing forward, hands empty; plain white "
+        "background clearly visible between each arm and the body; hair, capes, hats and accessories must not cover "
+        "or touch the arms"
+    ),
+    "apose": (
+        "standing upright in an A-pose: both arms held straight and angled down about 45 degrees away from the "
+        "torso, hands open and empty, well clear of the thighs; legs slightly apart, feet pointing forward, head "
+        "facing forward; plain white background clearly visible between each arm and the body; hair, capes and "
+        "accessories must not cover or touch the arms"
+    ),
+}
+POSE_CAMERA = "straight front view facing the camera, whole body from head to feet, no perspective distortion"
+POSE_NAMES = ("tpose", "apose")
+
+
+def body_pose_hint(idea: str = "", style: str = "", preset: str = "", rig_type: str = "",
+                   pose: str = "") -> tuple[str, str]:
+    """Return (pose_hint, camera_rule) tailored to prevent crossed/fused parts before 3D reconstruction.
+
+    `pose` ("tpose" | "apose") asks for that arm pose on a biped; humanoids default to the T-pose."""
     rt = str(rig_type or "").strip().lower()
     pr = str(preset or "").strip().lower()
+    want = str(pose or "").strip().lower()
     text = f"{idea} {style}"
+    animal = rt in ("serpent", "bird", "quadruped") or (
+        rt in ("", "auto") and any(rx.search(text) for rx in (_SERPENT_RX, _BIRD_RX, _QUADRUPED_RX))
+    )
+    if want in POSE_RULES and not animal:
+        return POSE_RULES[want], POSE_CAMERA
     if rt == "serpent" or (rt in ("", "auto") and _SERPENT_RX.search(text)):
         return (
             "laid horizontally in a loose, wide-open S-curve on the ground with wide plain white gaps "
@@ -510,9 +540,8 @@ def body_pose_hint(idea: str = "", style: str = "", preset: str = "", rig_type: 
         )
     if rt == "humanoid" or pr in ("character", "roblox"):
         return (
-            "standing upright in a relaxed A-pose, arms ~30 degrees away from torso, legs apart, hair/capes/"
-            "accessories clearly separated from arms and hands",
-            "straight front view facing the camera",
+            POSE_RULES["tpose"],
+            POSE_CAMERA,
         )
     if pr == "creature":
         return (

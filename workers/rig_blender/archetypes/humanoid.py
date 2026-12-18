@@ -36,6 +36,138 @@ def thin_arm(points: np.ndarray, center: float, H: float, sgn: int) -> dict | No
     return None
 
 
+def _z_clusters(z: np.ndarray, gap: float) -> list[np.ndarray]:
+    """Index groups of a 1-D array split wherever the sorted values jump by more than `gap`."""
+    order = np.argsort(z)
+    cuts = np.where(np.diff(z[order]) > gap)[0] + 1
+    return np.split(order, cuts)
+
+
+def track_open_arm(points: np.ndarray, center: float, H: float, sgn: int) -> dict | None:
+    """Follow an arm held out to the side (T-pose, or an A-pose that still leaves the arm in the air) as a tube.
+
+    Slices are taken from the outside in. In each one the points are grouped by height and a group counts as a
+    *tube section* when it is as deep as it is tall and both are small: a hat brim, a cape or a wing are flat
+    (deep or tall but not both small) and a leg is long, so none of them is mistaken for an arm. The arm is the
+    longest chain of sections whose height changes smoothly; it ends where the section suddenly grows (the body).
+    Returns tip, where it meets the body, the height line along it and its thickness, or None."""
+    reach = (points[:, 0] - center) * sgn
+    step, r_max = 0.02 * H, float(reach.max())
+    n_slab = int((r_max - 0.05 * H) / step)
+    if n_slab < 6:
+        return None
+
+    def section(k: int) -> list[dict]:
+        sel = points[(reach <= r_max - k * step) & (reach > r_max - (k + 1) * step)]
+        if len(sel) < 12:
+            return []
+        found = []
+        for idx in _z_clusters(sel[:, 2], 0.02 * H):
+            if len(idx) < 12:
+                continue
+            pz, py = sel[idx, 2], sel[idx, 1]
+            zext = float(np.percentile(pz, 97) - np.percentile(pz, 3))
+            yext = float(np.percentile(py, 97) - np.percentile(py, 3))
+            if zext <= 0.2 * H and yext <= 0.24 * H and yext <= 2.4 * max(zext, 0.05 * H):
+                found.append({"z": float(np.median(pz)), "zext": zext, "yext": yext, "k": k})
+        return found
+
+    slabs = [section(k) for k in range(n_slab)]
+    used: set[tuple[int, int]] = set()
+    best = None
+    for k0, sec in enumerate(slabs):
+        for i0, start in enumerate(sec):
+            if (k0, i0) in used:
+                continue
+            chain, gap = [start], 0
+            used.add((k0, i0))
+            k = k0 + 1
+            while k < n_slab:
+                ref = chain[-4:]
+                if len(ref) >= 2:
+                    slope = (ref[-1]["z"] - ref[0]["z"]) / max(ref[-1]["k"] - ref[0]["k"], 1)
+                    pred = ref[-1]["z"] + slope * (k - ref[-1]["k"])
+                else:
+                    pred = ref[-1]["z"]
+                thick = float(np.median([c["zext"] for c in chain]))
+                tol = 0.03 * H + 0.4 * thick
+                cand = [(abs(c["z"] - pred), j, c) for j, c in enumerate(slabs[k]) if abs(c["z"] - pred) <= tol]
+                if not cand:
+                    # a slice that is not a tube at the predicted height means the body: stop, unless it is a gap
+                    gap += 1
+                    if gap > 1:
+                        break
+                    k += 1
+                    continue
+                _, j, c = min(cand, key=lambda t: t[0])
+                if len(chain) >= 4 and c["zext"] > max(1.7 * thick, thick + 0.07 * H):
+                    break
+                gap = 0
+                used.add((k, j))
+                chain.append(c)
+                k += 1
+            length = (chain[-1]["k"] - chain[0]["k"] + 1) * step
+            if length < 0.12 * H:
+                continue
+            zc = float(np.mean([c["z"] for c in chain]))
+            score = length * (1.0 if 0.3 * H < zc - float(points[:, 2].min()) < 0.95 * H else 0.3)
+            if best is None or score > best[0]:
+                best = (score, chain, length)
+    if best is None:
+        return None
+    _, chain, length = best
+    ks = np.array([c["k"] for c in chain], dtype=float)
+    zs = np.array([c["z"] for c in chain])
+    rs = r_max - (ks + 0.5) * step  # reach of each section: outside first
+    a, b = np.polyfit(rs, zs, 1) if len(chain) >= 3 and np.ptp(rs) > 0.04 * H else (0.0, float(np.median(zs)))
+    return {
+        "tip": float(rs[0] + 0.5 * step), "junction": float(rs[-1] - 0.5 * step), "slope": float(a), "z0": float(b),
+        "thick": float(np.median([c["zext"] for c in chain])), "depth": float(np.median([c["yext"] for c in chain])),
+        "length": float(length),
+    }
+
+
+def _tracked_open_arms(ctx, legs: dict | None) -> tuple[dict | None, list[str]]:
+    """Both arms held out from the body, found as tubes (see `track_open_arm`). Needs no legs: capes, robes and
+    round bellies hide them, and the arms alone say where the shoulders are."""
+    H, zmin, pts = ctx.H, ctx.zmin, ctx.PTS
+    c = ctx.cx
+    for _ in range(2):  # the arm tips say where the middle is better than the bounding box does
+        found = {side: track_open_arm(pts, c, H, sgn) for side, sgn in (("L", 1), ("R", -1))}
+        if None in found.values():
+            return None, []
+        tips_mid = c + (found["L"]["tip"] - found["R"]["tip"]) / 2
+        if abs(tips_mid - c) < 0.015 * H:
+            break
+        c = float(tips_mid)
+    L, R = found["L"], found["R"]
+    zl, zr = L["z0"] + L["slope"] * L["junction"], R["z0"] + R["slope"] * R["junction"]
+    if abs(zl - zr) > 0.1 * H or min(zl, zr) < zmin + 0.25 * H or abs(L["tip"] - R["tip"]) > 0.18 * H:
+        return None, []
+    arms = {}
+    for side, sgn in (("L", 1), ("R", -1)):
+        a = found[side]
+        r_sh = max(0.05 * H, a["junction"] - 0.35 * a["thick"])
+        z_sh = a["z0"] + a["slope"] * r_sh
+        z_tip = a["z0"] + a["slope"] * a["tip"]
+        arms[side] = {"shoulder": (c + sgn * r_sh, z_sh), "hand": (c + sgn * a["tip"], z_tip),
+                      "width": min(a["thick"], 0.12 * H), "t_pose": True}
+    arm_z = (arms["L"]["shoulder"][1] + arms["R"]["shoulder"][1]) / 2
+    if legs is not None:
+        crotch, hip_x, feet_x = legs["crotch"], list(legs["leg_x"]), list(legs["feet_x"])
+        if crotch > arm_z - 0.1 * H:
+            legs = None
+    if legs is None:  # legs hidden by a robe or a cape: the hips sit about a fifth of the body below the shoulders
+        crotch = zmin + float(np.clip(arm_z - zmin - 0.22 * H, 0.15 * H, 0.45 * H))
+        feet = ctx.ground_foot_clusters()
+        right, left = ([f for f in feet if (f["x"] - c) * sgn > 0.03 * H] for sgn in (-1, 1))
+        feet_x = [right[0]["x"], left[0]["x"]] if right and left else [c - 0.1 * H, c + 0.1 * H]
+        hip_x = list(feet_x)
+    neck_z = float(np.clip(ctx.neck_height(arm_z, c), arm_z + 0.03 * H, zmin + 0.88 * H))
+    est = {"crotch": crotch, "hip_x": hip_x, "center": c, "arms": arms, "neck_z": neck_z, "feet_x": feet_x}
+    return est, ["pose T/A detectada pelos braços abertos"]
+
+
 def _open_arms(ctx) -> dict | None:
     """Estimate for open-armed characters whose legs cannot be told apart (cape, skirt, round belly).
     The arms-down default would put the arm bones inside such a body and drag the head along."""
@@ -62,6 +194,9 @@ def _open_arms(ctx) -> dict | None:
 def _estimate_silhouette(ctx):
     notes = []
     legs, err = ctx.track_biped_legs(min_crotch_frac=0.15)
+    tracked, tracked_notes = _tracked_open_arms(ctx, legs)
+    if tracked is not None:  # arms out in the air: the surest thing to measure, with or without visible legs
+        return tracked, tracked_notes, False
     if legs is None:
         open_armed = _open_arms(ctx)
         if open_armed:
@@ -157,6 +292,48 @@ def _estimate_silhouette(ctx):
     }, notes, False
 
 
+ARM_DOWN_MAX = 25.0  # up to this angle from hanging straight down an arm counts as hanging
+NEUTRAL_OUT = 0.14  # an arm brought back down for the clips is kept this far from the body (sideways per unit down)
+
+
+def arm_elevation(shoulder, wrist) -> float:
+    """Angle of the arm from hanging straight down: 0 = at the side, 90 = held out flat, 180 = overhead."""
+    v = np.array([wrist[0] - shoulder[0], wrist[1] - shoulder[1], wrist[2] - shoulder[2]], dtype=float)
+    n = float(np.linalg.norm(v))
+    return float(np.degrees(np.arccos(np.clip(-v[2] / n, -1.0, 1.0)))) if n > 1e-9 else 0.0
+
+
+def classify_arm_pose(angles: dict[str, float]) -> str:
+    """t_pose (arms out flat), a_pose (out and down), arms_down (against the body) or arms_up."""
+    mean = (angles["L"] + angles["R"]) / 2
+    if mean > 115:
+        return "arms_up"
+    if mean >= 70:
+        return "t_pose"
+    return "a_pose" if mean > ARM_DOWN_MAX else "arms_down"
+
+
+def pose_report(P: dict, detected: bool, notes: list[str] | None = None) -> dict:
+    """What the skeleton found about the pose the model came in. `arms_apart` is false when the arms hang so
+    close to the body that lifting them tears the skin around the shoulder (the usual stretching)."""
+    angles = {s: round(arm_elevation(P[f"shoulder{s}"], P[f"wrist{s}"]), 1) for s in ("L", "R")}
+    kind = classify_arm_pose(angles) if detected else "unknown"
+    return {
+        "arms": kind,
+        "arm_angle_deg": angles,
+        "arms_apart": kind in ("t_pose", "a_pose"),
+        "neutral_pose": kind in ("t_pose", "a_pose"),
+    }
+
+
+def neutral_pose(ctx, rig_info: dict) -> dict:
+    """Bones the clips must bring down first: upper arms of a model that came with its arms out."""
+    pose = rig_info.get("pose") or {}
+    if not pose.get("neutral_pose"):
+        return {}
+    return {"LeftUpperArm": (NEUTRAL_OUT, 0.0, -1.0), "RightUpperArm": (-NEUTRAL_OUT, 0.0, -1.0)}
+
+
 def detect(ctx) -> dict | None:
     hum, notes, arms_missing = _estimate_silhouette(ctx)
     return {"hum": hum, "notes": notes, "arms_missing": arms_missing}
@@ -228,6 +405,7 @@ def joints(ctx, detected_info: dict | None = None) -> dict:
         "est": hum,
         "joints": P,
         "arm_r": arm_r,
+        "pose": pose_report(P, detected),
     }
 
 
@@ -251,6 +429,20 @@ def bones(ctx, rig_info: dict, add_bone) -> None:
 
 def torso_bone(ctx, rig_info: dict, z: float, y: float | None = None) -> str:
     return "UpperTorso" if z > rig_info["joints"]["waist"].z else "LowerTorso"
+
+
+def capsule_dist(pts: np.ndarray, joints: list, rw: float, rd: float, end_scale: float = 1.6) -> np.ndarray:
+    """Distance of each point to the whole arm (a chain of segments, thicker at the hand), in arm radii (1 = on
+    its surface). Unlike `tube_dist` nothing beyond a segment's end counts as inside."""
+    best = np.full(len(pts), np.inf)
+    for i in range(len(joints) - 1):
+        a, b = np.asarray(joints[i], float), np.asarray(joints[i + 1], float)
+        ab = b - a
+        t = np.clip(((pts - a) @ ab) / max(float(ab @ ab), 1e-12), 0, 1)
+        off = pts - (a + t[:, None] * ab)
+        sc = end_scale if i == len(joints) - 2 else 1.0
+        best = np.minimum(best, np.sqrt((off[:, 0] / (rw * sc)) ** 2 + (off[:, 1] / (rd * sc)) ** 2 + (off[:, 2] / (rw * sc)) ** 2))
+    return best
 
 
 def _arm_depth(V: np.ndarray, S: np.ndarray, E: np.ndarray, r: float, sgn: int) -> float:
@@ -320,6 +512,12 @@ def _shoulder_blend(wctx) -> int:
     c = est["center"]
     V, W, IDX = wctx.V, wctx.W, wctx.IDX
     moved = 0
+    reach = {k: (P[f"shoulder{k}"] - P[f"hand{k}"]).length for k in ("L", "R")}
+    if max(reach.values()) > 1.8 * max(min(reach.values()), 1e-6):
+        # two arms of very different length mean the arm measurement was fooled by something held in one hand
+        # (a big shield, a sword): blending around the wrong ball joint would unglue that arm from its bones
+        wctx.ctx.log(f"shoulders: arms measured {reach['L']:.2f} and {reach['R']:.2f} long, blend skipped")
+        return 0
     for side, name, sgn in (("L", "Left", 1), ("R", "Right", -1)):
         S = np.array(P[f"shoulder{side}"][:])
         r = rig_info["arm_r"][side]
@@ -357,6 +555,12 @@ def _shoulder_blend(wctx) -> int:
         cand = np.where(mine & (dist >= 2.6 * r) & (W[:, arm].sum(1) > 1e-4))[0]
         mixed = np.clip((W[cand, ut] + W[cand, IDX["LowerTorso"]]) / 0.15, 0, 1)
         wctx.hand_back(cand, smoothstep(1.35, 2.1, d_tube[cand]) * mixed, arm, ut)
+        if rig_info.get("pose", {}).get("neutral_pose"):
+            # arms held out are straight tubes at shoulder height, so arm weight up on the head is a leak (heat weights
+            # run into a big head or a hat brim that has no torso weight to hand the arm's share back to)
+            far = np.where(mine & (dist >= 2.2 * r) & (V[:, 2] > P["neck"][2]) & (W[:, arm].sum(1) > 1e-4))[0]
+            gone = smoothstep(1.7, 2.6, capsule_dist(V[far], [S, E, Wr, np.array(P[f"hand{side}"][:])], r, rd))
+            wctx.hand_back(far, gone, arm, IDX["Head"])
         wctx.ctx.log(f"shoulder {side}: arm radius {r:.3f} wide, {rd:.3f} deep")
         moved += int((np.abs(W - before).sum(1) > 1e-4).sum())
     return moved
@@ -412,22 +616,32 @@ def clips(ctx, rig_info: dict, anim) -> tuple[list[str], list[tuple[str, int]]]:
     new_action("Idle")
     for f, s in ((1, 0), (30, 1), (60, 0)):
         key("UpperTorso", f, world_rot("UpperTorso", X, -2.5 * s))
+        key("LowerTorso", f, world_rot("LowerTorso", Z, 1.5 * s))
         key("Head", f, world_rot("Head", X, 3 * s))
         key("LeftUpperArm", f, world_rot("LeftUpperArm", Y, -3 * s))
         key("RightUpperArm", f, world_rot("RightUpperArm", Y, 3 * s))
+        for side in ("Left", "Right"):  # arms hanging dead straight look stiff: a little elbow, breathing with the chest
+            key(f"{side}LowerArm", f, world_rot(f"{side}LowerArm", X, -7 - 2 * s))
+        move(f, (0, 0, -0.004 * H * s))
     actions.append("Idle")
 
     new_action("Walk")
-    for i in range(5):
-        f = 1 + i * 8
-        ph = math.sin(i * math.pi / 2)
-        key("LeftUpperLeg", f, world_rot("LeftUpperLeg", X, -25 * ph))
-        key("RightUpperLeg", f, world_rot("RightUpperLeg", X, 25 * ph))
-        key("LeftLowerLeg", f, world_rot("LeftLowerLeg", X, 30 * max(0.0, -ph)))
-        key("RightLowerLeg", f, world_rot("RightLowerLeg", X, 30 * max(0.0, ph)))
-        key("LeftUpperArm", f, world_rot("LeftUpperArm", X, 20 * ph))
-        key("RightUpperArm", f, world_rot("RightUpperArm", X, -20 * ph))
+    for i in range(9):  # two steps in 33 frames, a key every 4: contact, passing, contact, passing, contact...
+        f = 1 + i * 4
+        th = i * math.pi / 4
+        ph = math.sin(th)
+        for side, sg, arm_sg in (("Left", 1, 1), ("Right", -1, -1)):
+            phs = sg * ph  # > 0: this leg is forward
+            cs = math.cos(th if sg > 0 else th + math.pi)  # > 0: this leg is swinging forward (knee folds)
+            key(f"{side}UpperLeg", f, world_rot(f"{side}UpperLeg", X, -26 * phs))
+            key(f"{side}LowerLeg", f, world_rot(f"{side}LowerLeg", X, 5 + 38 * max(0.0, cs) ** 1.5))
+            key(f"{side}Foot", f, world_rot(f"{side}Foot", X, 14 * phs - 10 * max(0.0, cs) ** 2))  # sole stays level
+            key(f"{side}UpperArm", f, world_rot(f"{side}UpperArm", X, 24 * phs * arm_sg))
+            key(f"{side}LowerArm", f, world_rot(f"{side}LowerArm", X, -(8 + 18 * max(0.0, -phs))))  # elbow folds going forward
         key("UpperTorso", f, world_rot("UpperTorso", Z, 4 * ph))
+        key("LowerTorso", f, world_rot("LowerTorso", Z, -4 * ph))  # hips turn against the shoulders
+        key("Head", f, world_rot("Head", Z, -2 * ph))
+        move(f, (0, 0, -0.014 * H * (1 - math.cos(2 * th))))  # lowest at contact, highest passing over the leg
     actions.append("Walk")
 
     new_action("Wave")
@@ -581,6 +795,38 @@ def clips(ctx, rig_info: dict, anim) -> tuple[list[str], list[tuple[str, int]]]:
             mid = f + 4
             move(mid, (0, 0, crouch(mid, 3)))
     actions.append("Dance")
+
+    new_action("Land")  # one shot: the end of a jump, absorbing the fall and standing up
+    reset(1)
+    move(1, (0, 0, 0.12 * H))
+    crouch(1, 6)
+    for side, sx in (("Left", 0.5), ("Right", -0.5)):
+        key(f"{side}UpperArm", 1, toward(f"{side}UpperArm", (sx, -0.45, 0.15)))
+    move(6, (0, 0, crouch(6, 50)))
+    key("LowerTorso", 6, world_rot("LowerTorso", X, 24))
+    key("UpperTorso", 6, world_rot("UpperTorso", X, 8))
+    key("Head", 6, world_rot("Head", X, -20))
+    arms_to(6, (0.3, -0.9, 0.0), (-0.3, -0.9, 0.0))
+    move(13, (0, 0, crouch(13, 30)))
+    key("LowerTorso", 13, world_rot("LowerTorso", X, 12))
+    arms_to(13, (0.15, -0.6, -0.5), (-0.15, -0.6, -0.5))
+    reset(24)
+    move(24, (0, 0, 0))
+    actions.append("Land")
+
+    new_action("Sit")  # on an invisible seat: thighs forward, shins down, the body breathes
+    reset(1)
+    thigh = (P["hipL"] - P["kneeL"]).length
+    for f, br in ((1, 0), (30, 1), (60, 0)):
+        for side in ("Left", "Right"):
+            key(f"{side}UpperLeg", f, world_rot(f"{side}UpperLeg", X, -88))
+            key(f"{side}LowerLeg", f, world_rot(f"{side}LowerLeg", X, 88))
+            key(f"{side}UpperArm", f, toward(f"{side}UpperArm", ((0.28 if side == "Left" else -0.28), -0.55, -0.8)))
+            key(f"{side}LowerArm", f, world_rot(f"{side}LowerArm", X, -35))
+        key("UpperTorso", f, world_rot("UpperTorso", X, -2 * br))
+        key("Head", f, world_rot("Head", X, 2 * br))
+        move(f, (0, thigh * 0.95, -thigh * 0.98))  # the pelvis sits behind the knees, a thigh lower
+    actions.append("Sit")
 
     new_action("Kick")
     reset(1)

@@ -71,7 +71,7 @@ Depois de atualizar o código, reinicie o servidor e abra uma conversa nova no c
 
 ### Referências e criação
 - `fetch_reference_image` — baixa uma imagem da web, valida o formato e já devolve a imagem inline para conferência.
-- `create_model` — cria um modelo 3D (`image`: a imagem do usuário usada como é, sem redesenho e de graça, mesmo em projeto `geometrico`; referências + prompt, que redesenha com a IA de imagem paga; multivista do usuário com `views=[...]` / `{front, right, back, left, top}` sem chamadas de IA de imagem usando `2mini` × `2mv` + projeção direta por face, `visual="geometrico"` hard-surface com `sheet_paint=True` por padrão e `candidates=3` para seleção best-of-N, imagem/malha direta ou só texto). Aceita também `texture_size`, `remove_bg`, `seed`, `candidates` (1..8), `silhouette_refine` (ajusta o contorno da malha à silhueta da imagem, padrão `True`), `engine` (`auto` | `hunyuan` | `pixal3d`, ver abaixo) e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
+- `create_model` — cria um modelo 3D (`image`: a imagem do usuário usada como é, sem redesenho e de graça, mesmo em projeto `geometrico`; referências + prompt, que redesenha com a IA de imagem paga; multivista do usuário com `views=[...]` / `{front, right, back, left, top}` sem chamadas de IA de imagem usando `2mini` × `2mv` + projeção direta por face, `visual="geometrico"` hard-surface com `sheet_paint=True` por padrão e `candidates=3` para seleção best-of-N, imagem/malha direta ou só texto). Aceita também `texture_size`, `remove_bg`, `seed`, `candidates` (1..8), `silhouette_refine` (ajusta o contorno da malha à silhueta da imagem, padrão `True`), `engine` (`auto` | `hunyuan` | `pixal3d`, ver abaixo), `pose` (`auto` | `tpose` | `apose` | `keep`, ver abaixo) e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
 
 ### Acompanhamento e inspeção visual
 - `list_models` — lista os modelos/jobs recentes com estado, métricas e próximos passos.
@@ -87,6 +87,9 @@ Os renders de modelos com textura são feitos sem sombreado, para a cor vista se
 - `retexture_model` — repinta a textura na mesma malha (inclusive no modo `geometrico` por face). No `geometrico`, com `sheet_paint=True` (ou `ai_back=True`), gera uma folha única com os 4 lados e aplica os painéis alinhados diretamente nos lados retos com encaixe não rígido (caindo para chamada por lado apenas se `IoU < 0,90`); passe `sheet_paint=False` para forçar pintura individual lado a lado.
 - `edit_model_image` — edita o conteúdo da imagem base via IA de imagem e reconstrói o 3D.
 - `rig_model` — cria ou refaz o esqueleto automático (`auto`, `humanoid` R15, `bird` para aves/galinhas, `quadruped` para 4 patas ou `serpent` para corpos sem patas como cobra, minhoca e enguia) + animações (incluindo `Fly` para aves), usando opcionalmente a camada multimodal `vision` (`ai_rig=True`), `regions` da grade `0..1` e `arm_lift="low"`.
+- `inspect_rig` — julga um esqueleto pronto, de graça e sem rodar o Blender: devolve as juntas em coordenadas `0..1` do mapa do corpo (as mesmas que `rig_model(guidance=...)` recebe de volta), tipo, pose, qualidade, `findings` (o que um programa consegue ver de errado, com como corrigir) e duas imagens: o esqueleto desenhado sobre o modelo (grade, ossos e juntas com nome) e as poses de teste.
+- `read_skill` — lê um roteiro do agente (o mesmo texto das skills instaláveis e dos recursos `3dengine://skill/*`): para IAs/harnesses sem suporte a skills. Sem argumento lista os roteiros.
+- `view_model` — a câmera do agente (grátis, só leitura, Blender, 5–20 s, com cache): o modelo pronto de **qualquer ângulo** (`yaw` 0 frente, 90 lado direito do modelo, 180 costas; `elev`, `zoom`, recorte `box` `[u0,v0,u1,v1]` na mesma grade 0..1 do `inspect_rig`), **em qualquer quadro de qualquer animação** (`clip` + `frame`, ou `preset="clip"` com `frames` quadros de um ciclo), com uma **pose de ossos** sua (`pose={osso: [rx,ry,rz]}` em graus, somada à animação) e com sombreado `textured`, `clay` (argila cinza: mostra forma e rasgos que a textura esconde), `weights` (mapa de calor dos pesos de **um** osso, azul 0 → vermelho 1) ou `skeleton` (ossos dentro de um corpo fantasma). Presets: `turntable` (4 ângulos), `turntable8`, `front_back`, `clip`, `weights`; ou até 16 câmeras em `views`. A resposta lista `bones` (nome, pai, posição 0..1), `clips` (nome e quadros), limites e triângulos, mais a imagem com um rótulo por quadro.
 - `stylize_model` — aplica ou remove estilo retrô (`psx`, `pixel`, `lowres`, `none`) sem refazer malha nem esqueleto.
 - `reprocess_model` — altera orçamento de triângulos (`target_tris`), modo facetado (`flat`) e refino de silhueta (`silhouette_refine`) a partir da malha densa (modelos do Pixal3D são gerados de novo com a mesma imagem e semente).
 - `regenerate_model` — gera nova semente (`variation`) ou mais detalhe de forma (`quality`), aceitando opcionalmente `candidates` (1..8) para seleção automática best-of-N (consenso + detectores geométricos + silhueta). `engine` refaz no outro motor; `count` (1..4, só `variation`) faz várias sementes e devolve a folha de comparação; `rig=False` deixa o esqueleto de fora das candidatas.
@@ -97,6 +100,38 @@ Os renders de modelos com textura são feitos sem sombreado, para a cor vista se
 - `retry_job` — reenvia um job que falhou ou foi cancelado com os mesmos parâmetros.
 - `cancel_job` — cancela um job na fila ou em execução.
 - `delete_model` — apaga um job (ou todas as versões com `delete_all_versions=True`; exige `confirm=True`).
+
+### Esqueleto com agente: `inspect_rig` + `guidance`
+
+O rig automático erra em modelos bizarros (escudo tomado por braço, pés fora do chão, criatura que não é nenhum arquétipo). Um agente que **olha** o modelo percebe, então ele tem como corrigir sem gastar IA de visão:
+
+1. `rig_model` / `create_model(rig=True)` já devolvem `rig_findings` (e `rig_next`) no resultado.
+2. `inspect_rig(job_id)` mostra o esqueleto desenhado sobre o modelo e as juntas em `u`/`v`/`uy` (`u`: 0 = direita do modelo … 1 = esquerda; `v`: 0 topo … 1 base; `uy`: 0 frente … 1 costas).
+3. Corrija só as juntas erradas: `rig_model(job_id, guidance={"joints": {"elbowL": {"u": 0.8, "v": 0.4}}})`. É o mesmo formato que a IA de visão devolve (`rig_type`, `joints`, `wing_boxes`, `extra_regions`), validado e limitado do mesmo jeito, mas **sem chamada paga**. Fica guardado para os próximos rigs do modelo; `guidance={}` remove.
+4. Olhe de novo com `inspect_rig` e compare. A re-tentativa automática do rig não descarta o `guidance`.
+
+CLI: `3de rig-inspect <id> --out pasta` e `3de rig <id> --guidance arquivo.json`. API: `GET /api/jobs/{id}/rig` (relatório) e `GET /api/jobs/{id}/rig/skeleton` (imagem), `guidance` no corpo de `POST /api/jobs/{id}/actions/rig`.
+
+### O ateliê do agente: `view_model`
+
+`inspect_model` mostra 4 ângulos fixos com o modelo em repouso; o que quebra (ombro rasgado, "tenda" sobre o braço, capa puxada pela perna) só aparece **em movimento**. Com `view_model` o agente trabalha em ciclo, sem abrir o app:
+
+1. `view_model(job_id, preset="clip", clip="Walk", frames=8, yaw=35)` — veja o ciclo inteiro de uma animação. Repita para `Idle`, `Run`, `Jump`, `Cheer`, `Attack` (os nomes estão em `clips`).
+2. Algo esquisito? `view_model(job_id, views=[{"yaw":0,"clip":"Cheer","frame":14,"box":[0.2,0.1,0.8,0.5],"shading":"clay"}])` aproxima do ombro em argila (sem a textura escondendo o rasgo).
+3. De onde vem? `view_model(job_id, preset="weights", bone="LeftUpperArm")`: se o vermelho invade o peito ou a cabeça, o osso puxa o que não deve → corrija com `rig_model(regions=..., guidance=...)` ou `arm_lift="low"`.
+4. Esqueleto no lugar? `view_model(job_id, shading="skeleton")` mostra os ossos dentro do corpo de qualquer ângulo (`inspect_rig` mostra só a frente).
+5. Teste uma articulação sem refazer nada: `pose={"LeftUpperArm":[0,0,80]}` levanta o braço esquerdo 80° em cima do repouso.
+
+CLI: `3de view <id> --preset clip --clip Walk --frames 8 --yaw 35 --out vista.png`, `--pose LeftUpperArm=0,0,80`, `--shading weights --bone LeftUpperArm`, `--box 0.2,0.1,0.8,0.5`, `--views arquivo.json`. API: `POST /api/jobs/{id}/view` (corpo igual aos argumentos da ferramenta; devolve `image_url`, `bones`, `clips`).
+
+### Pose dos braços (`pose`) e esqueleto
+
+Um braço colado ao tronco vira uma peça só com ele: ao levantar o braço, o ombro rasga e leva um pedaço do peito junto (a "tenda"). Por isso personagem com esqueleto deve nascer com os **braços afastados do corpo**, de preferência em **T-pose** (A-pose também serve).
+
+- Personagem criado **de texto ou de referências** já sai em T-pose (`pose="auto"`).
+- Imagem enviada como está (`image`) é mantida como está. Se os braços encostam no corpo, passe `pose="tpose"` (ou `"apose"`): a IA de imagem (**paga**) redesenha o mesmo personagem nessa pose antes do 3D. Ela pode mudar pequenos detalhes: compare com a imagem original. `pose="keep"` nunca mexe.
+- `pose` não vale para `views` (suas próprias imagens) nem para malha pronta.
+- O esqueleto mede a pose em que o modelo veio e devolve `body_pose` (`arms`: `t_pose` | `a_pose` | `arms_down` | `arms_up` | `unknown`, `arm_angle_deg`, `arms_apart`) e `warnings` quando os braços estão colados. Num modelo em T/A-pose, os clipes (Idle, Walk, Run…) partem dos braços para baixo; o modelo em si continua em T-pose.
 
 ### Os dois motores 3D (`engine`)
 - `hunyuan` (padrão, 2–3 min) e `pixal3d` (opcional, 3–8 min; instalação em [PIXAL3D.md](PIXAL3D.md)).
@@ -115,3 +150,27 @@ Os renders de modelos com textura são feitos sem sombreado, para a cor vista se
 ## Garantia de paridade com o backend (CI)
 
 O teste [test_mcp_contract.py](../backend/tests/test_mcp_contract.py) roda no `pytest` local e no GitHub Actions: ele falha automaticamente se uma nova rota `/api/*`, ação em `derive()`, visual em `LOOKS`, formato em `EXPORT_FORMATS`, parâmetro de `POST /api/jobs` ou ferramenta sem documentação for adicionada sem atualizar o MCP e esta documentação.
+
+
+### Conjunto de skills
+
+O app traz um conjunto de roteiros para o agente (em `cli/SKILL.md` e `cli/skills/*/SKILL.md`), instalados por `3de install-skill` em `~/.claude/skills` e também servidos pelo MCP, para harnesses que não têm skills (ferramenta `read_skill`, ou os recursos abaixo):
+
+- `3dengine://skill/3dengine` — o geral: escolher o caminho, ajustar, olhar, custo, entrega.
+- `3dengine://skill/3dengine-rigging` — esqueleto completo: arquétipos, nomes de ossos e juntas, coordenadas 0..1, `rig_findings`, `guidance`, `regions`, ciclo de correção.
+- `3dengine://skill/3dengine-workbench` — como olhar e testar: `view_model`, `inspect_model`, `inspect_rig`, receitas.
+- `3dengine://skill/3dengine-animation` — clips por arquétipo, loops, revisão do movimento.
+- `3dengine://skill/3dengine-texture` — costas e lados, escolha de motor, `ai_back`, diagnóstico.
+
+### O sistema sugere o Pixal3D
+
+O agente não precisa saber de cor qual motor é melhor:
+
+- `get_status`: se o Pixal3D não está instalado, vem um aviso em `warnings` e `pixal3d.install` com **o que baixar** (comandos, requisitos, espaço e o que falta). Conte ao usuário.
+- Todo modelo pronto feito no motor padrão traz `engine_advice` quando o Pixal3D teria feito melhor: personagem ou criatura, ou textura em que só uma parte do atlas foi vista por alguma câmera (`texture_seen` abaixo de 0,62: o resto é média borrada). `how` diz o que chamar: `regenerate_model(job_id, engine="pixal3d")` e `compare_models`.
+
+### Atualizações chegam ao agente
+
+- `get_status` avisa em `warnings` quando há versão nova no GitHub (`update.behind`, com os títulos dos últimos commits) e diz como o usuário atualiza: botão "Atualizar" no app ou `3de update --apply`. A checagem é a mesma de `GET /api/update` (em cache por 15 minutos) e o agente só lê, nunca aplica.
+- Depois de atualizar, o processo do MCP que o agente já tinha aberto continua com o código antigo. `get_status` percebe (o código em disco mudou desde que o MCP subiu) e pede para reiniciar a sessão do agente.
+- As skills instaladas (`~/.claude/skills`) são refeitas pelo `update.ps1` quando `cli/SKILL.md` ou `cli/skills/` mudam e já existia uma cópia instalada. Quem nunca rodou `3de install-skill` não é tocado; as skills continuam lidas direto do repo por `read_skill`.

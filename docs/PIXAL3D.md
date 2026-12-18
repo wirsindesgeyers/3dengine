@@ -16,6 +16,14 @@ Medido numa RTX 4060 8 GB / 16 GB de RAM, comparando as mesmas imagens:
 | Cor e rosto de frente | Pixal3D: o que a câmera vê recebe a própria imagem |
 | Tempo | padrão: 2–3 min · Pixal3D: 3–8 min |
 
+Teste de 2026-12-18, mesma foto nos dois motores (5 objetos reais, sem personagem): **Pixal3D melhor** em
+pilha de lenha e bico de bomba de combustível (formas irregulares e volumosas: costas e lados limpos, o padrão
+borra tudo o que a foto não mostra); **motor padrão melhor** em fita VHS, videocassete e bomba de combustível
+(caixas e peças finas e retas: o Pixal3D saiu torto, grosso demais ou com ruído nas costas). Quando o padrão
+deixa pouco do atlas visto por alguma câmera (`texture_seen` ≈ 0,44–0,55) o Pixal3D ganhou; com 0,6 ou mais o
+padrão ganhou. Por isso o sistema só **sugere** o Pixal3D (`engine_advice`) para objeto com `texture_seen`
+abaixo de 0,58, e o `auto` continua mandando para ele só personagem e criatura.
+
 - `auto` (o padrão dos projetos): Pixal3D só para `personagem`/`criatura` com textura; o resto no motor padrão.
   Veículos e outros objetos você escolhe na mão.
 - O Pixal3D usa **uma** imagem, sempre gera com textura e não faz repintura nem "mais detalhe". Uma

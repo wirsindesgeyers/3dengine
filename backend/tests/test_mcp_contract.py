@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MCP_COVERED_ROUTES: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/system"): ("get_status",),
     ("GET", "/api/setup"): ("get_status",),
+    ("GET", "/api/update"): ("get_status",),
     ("GET", "/api/settings"): ("get_status",),
     ("GET", "/api/storage"): ("manage_storage",),
     ("POST", "/api/storage/clean"): ("manage_storage",),
@@ -53,6 +54,9 @@ MCP_COVERED_ROUTES: dict[tuple[str, str], tuple[str, ...]] = {
         "regenerate_model",
     ),
     ("GET", "/api/jobs/{job_id}/render"): ("inspect_model", "create_model", "wait_job"),
+    ("POST", "/api/jobs/{job_id}/view"): ("view_model",),
+    ("GET", "/api/jobs/{job_id}/rig"): ("inspect_rig",),
+    ("GET", "/api/jobs/{job_id}/rig/skeleton"): ("inspect_rig",),
     ("GET", "/api/jobs/{job_id}/export/{fmt}"): ("export_model",),
     ("PATCH", "/api/threads/{thread}"): ("rename_model",),
     ("DELETE", "/api/threads/{thread}"): ("delete_model",),
@@ -71,7 +75,6 @@ INTENTIONALLY_EXCLUDED_ROUTES: dict[tuple[str, str], str] = {
     ("PUT", "/api/setup"): "First-run setup pack selection wizard in UI/CLI (`3de setup`).",
     ("POST", "/api/setup/download"): "Interactive multi-GB weight download wizard in UI/CLI (`3de setup --download`).",
     ("POST", "/api/setup/download/cancel"): "Cancels UI/CLI model pack download.",
-    ("GET", "/api/update"): "Software update check for the person at the machine (UI button, CLI `3de update`).",
     ("POST", "/api/update/apply"): "Restarts the server to update the app itself: never something an agent should trigger.",
 }
 
@@ -107,6 +110,7 @@ CREATE_JOB_PARAM_TO_MCP: dict[str, str] = {
     "views": "views",
     "view_labels": "views",
     "engine": "engine",
+    "pose": "pose",
     "prompt": "prompt",
     "preset": "kind",
     "focus_box": "focus_box",

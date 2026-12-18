@@ -14,9 +14,10 @@ import zipfile
 from pathlib import Path
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from . import chat as chatmod
+from . import rig_report, view_spec
 from . import settings as settingsmod
 from .config import IMAGE_EXTS, MAX_UPLOAD_MB, MESH_EXTS, WORKERS_DIR
 from .core import pixal3d
@@ -24,6 +25,12 @@ from .core.pipeline import choose_pipeline, image_has_transparency
 from .core.queue import PRIORITY_BATCH, PRIORITY_INTERACTIVE, new_job_id
 
 PRESETS = ("", "character", "creature", "object", "lowpoly", "roblox", "print3d")
+POSE_CHOICES = ("", "auto", "tpose", "apose", "keep")
+# `pose` on a picture the user sent: the image AI redraws THIS character, changing only the arms/legs pose.
+REPOSE_PROMPT = (
+    "the exact same character as in the reference picture: identical face, hair, clothing, colors, materials, "
+    "accessories, proportions and art style; change only the body pose"
+)
 RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent")
 
 
@@ -139,7 +146,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
     INHERIT = ("flat", "seed", "candidates", "silhouette_refine", "texture_size", "preset", "description", "prompt",
                "source_name", "target_tris", "height_m", "octree_resolution", "focus_box", "reference_strength",
                "reference_colors", "delight", "remove_bg", "style", "ai_back", "sheet_paint", "regions", "arm_lift",
-               "rig_type", "ai_rig", "texture_style", "paint", "refs", "views", "view_labels", "engine")
+               "rig_type", "ai_rig", "guidance", "texture_style", "paint", "refs", "views", "view_labels", "engine", "pose")
 
     def made_by_pixal3d(src: dict, depth: int = 0) -> bool:
         if any(s["worker"].startswith("pixal3d") for s in (src.get("result") or {}).get("stages", [])):
@@ -215,10 +222,18 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             if p.get("rig_type") and p["rig_type"] not in rig_types:
                 raise HTTPException(422, f"rig_type deve ser um de {', '.join(rig_types)}")
             ai_rig = p.get("ai_rig", (src.get("params") or {}).get("ai_rig", True)) is not False
+            # what the agent said about the skeleton stays for the next rig; {} takes it back
+            if "guidance" in p:
+                try:
+                    guidance = chatmod.clean_guidance(p.get("guidance"), rig_types)
+                except ValueError as e:
+                    raise HTTPException(422, str(e)) from None
+            else:
+                guidance = (src.get("params") or {}).get("guidance") or {}
             extra = {"animations": p.get("animations", True), "regions": regions[-12:] or None,
-                     "arm_lift": arm_lift, "rig_type": rig_type, "ai_rig": ai_rig,
+                     "arm_lift": arm_lift, "rig_type": rig_type, "ai_rig": ai_rig, "guidance": guidance or None,
                      "rigid_islands": p.get("rigid_islands", True) is not False}
-            label = "ajuste do esqueleto" if (p.get("regions") or p.get("arm_lift") or p.get("rig_type")) and again else (
+            label = "ajuste do esqueleto" if (p.get("regions") or p.get("arm_lift") or p.get("rig_type") or p.get("guidance")) and again else (
                 "novo esqueleto" if again else "esqueleto")
             return submit_derived(src, "rig_existing", label, extra, image=img, seed_from="unrigged" if again else "final")
         if action in ("texture", "retexture"):
@@ -414,6 +429,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         guide: bool = Form(False),
         paint: str = Form(""),
         engine: str = Form("auto"),
+        pose: str = Form(""),
         refs: list[UploadFile] | None = File(None),
         views: list[UploadFile] | None = File(None),
         view_labels: str | None = Form(None),
@@ -421,7 +437,11 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         """guide=true: `file` (and up to 3 more `refs`) are reference pictures; the image AI draws
         a clean front view from them and `prompt`, and that picture becomes the 3D model.
         views: multiple user pictures from different angles of the same object (classified and projected directly).
-        engine: auto (Pixal3D for textured characters/creatures when installed) | hunyuan | pixal3d."""
+        engine: auto (Pixal3D for textured characters/creatures when installed) | hunyuan | pixal3d.
+        pose: arm pose of a biped, for a skeleton that does not tear at the shoulder. tpose | apose: a picture you
+        send is redrawn by the image AI in that pose first (PAID); text-only and reference routes draw it in
+        that pose. ""/auto: humanoids drawn by the image AI come out in a T-pose, a picture you send is kept as it
+        is. keep: never change the pose."""
         prompt = (prompt or "").strip()
         refs = [r for r in (refs or []) if r is not None and r.filename]
         views_up = [v for v in (views or []) if v is not None and v.filename]
@@ -469,6 +489,19 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 parsed_labels = [str(x).strip() or None if x is not None else None for x in loaded]
             else:
                 parsed_labels = [x.strip() or None for x in raw_lbl.split(",")]
+        pose = (pose or "").strip().lower()
+        if pose not in POSE_CHOICES:
+            raise HTTPException(422, f"pose deve ser um de {', '.join(c for c in POSE_CHOICES if c)}")
+        auto_prompt = False
+        if pose in ("tpose", "apose") and paint != "faces":
+            if has_file and ext in MESH_EXTS:
+                raise HTTPException(422, "pose só vale para imagens: uma malha já tem a pose que tem")
+            if views_up:
+                raise HTTPException(422, "as vistas enviadas por você não são redesenhadas: a pose delas fica como está")
+            if has_file and not guide:  # a picture sent as it is: the image AI redraws the same character in that pose
+                guide = True
+                if not prompt:
+                    prompt, auto_prompt = REPOSE_PROMPT, True
         if guide and paint != "faces":
             if not has_file or ext not in IMAGE_EXTS:
                 raise HTTPException(422, "o modo referência + texto precisa de uma imagem de referência")
@@ -599,6 +632,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             params["focus_box"] = box
         if rig_type and rig_type != "auto":
             params["rig_type"] = rig_type
+        if pose in ("tpose", "apose", "keep"):
+            params["pose"] = pose
         if not ai_rig:
             params["ai_rig"] = False
         if reference_strength is not None:
@@ -608,7 +643,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         params = {k: v for k, v in params.items() if v is not None or k == "height_m"}
         default_title = (
             prompt[:60]
-            if (guide and prompt) or (not name and not view_entries)
+            if (guide and prompt and not auto_prompt) or (not name and not view_entries)
             else Path(name or view_entries[0]["name"]).stem
         )
         job = q.submit(
@@ -1008,6 +1043,74 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             result = {**(src.get("result") or {}), "thumb_url": f"/files/{job_id}/thumb.jpg?v={int(time.time())}"}
             q._publish_job(h.store.update(job_id, result=result))  # noqa: SLF001 — the gallery updates live
         return FileResponse(out, media_type="image/png", filename=f"{slug(src.get('title') or job_id)}_vistas.png")
+
+    @app.post("/api/jobs/{job_id}/view")
+    def view_model(job_id: str, body: dict = Body(default_factory=dict)) -> dict:
+        """The agent's camera: the finished model from any angle, in any animation clip or custom pose, with any
+        shading (textured, clay, bone-weight heat map, skeleton inside a ghost body). Read-only; Blender renders it
+        (about 5-20 s, cached by request). Returns the picture's URL plus the model's bones and clips."""
+        src = get_done(job_id)
+        model = file_of((src.get("result") or {}).get("model_url"))
+        if model is None:
+            raise HTTPException(410, "o modelo não está mais no disco")
+        metrics = (src.get("result") or {}).get("metrics") or {}
+        ranges = {c["name"]: (1, int(c.get("frames") or 60)) for c in metrics.get("clips") or [] if c.get("name")}
+        try:
+            spec = view_spec.normalize(body, ranges or None)
+        except ValueError as e:
+            raise HTTPException(422, str(e)) from e
+        script = WORKERS_DIR / "render_blender" / "view.py"
+        key = view_spec.spec_key(model, spec, script)
+        out_dir = q.job_dir(job_id) / "view"
+        sheet, info_path = out_dir / f"{key}.png", out_dir / f"{key}.json"
+        with _render_lock:
+            if not (sheet.is_file() and info_path.is_file()):
+                blender = settingsmod.find_blender(settingsmod.load(h.storage_dir).get("blender_path") or None)
+                if not blender:
+                    raise HTTPException(503, "renderizar precisa do Blender (instale ou informe o caminho em Ajustes)")
+                from _sdk.blender import run_blender
+
+                out_dir.mkdir(parents=True, exist_ok=True)
+                spec_file = out_dir / f"{key}.spec.json"
+                spec_file.write_text(json.dumps(spec), encoding="utf-8")
+                prefix = out_dir / f"{key}.t"
+                r = run_blender(blender, script, str(model), str(prefix), str(spec_file), timeout=240)
+                log = (r.stdout or "") + (r.stderr or "")
+                if "VIEW_OK" not in log:
+                    err = next((ln for ln in reversed(log.splitlines()) if ln.startswith(("unknown", "this model", "weights", "no mesh")) or "Error" in ln), "")
+                    raise HTTPException(422 if err.startswith(("unknown", "this model", "weights")) else 500,
+                                        f"o Blender não conseguiu renderizar a vista: {err[:300] or 'veja o log'}")
+                info = json.loads(Path(f"{prefix}.info.json").read_text(encoding="utf-8"))
+                tiles = [Path(p) for p in info.pop("files")]
+                view_spec.compose(tiles, [view_spec.view_label(v) for v in spec["views"]], spec["cols"], sheet)
+                for p in (*tiles, Path(f"{prefix}.info.json"), spec_file):
+                    p.unlink(missing_ok=True)
+                info["views"] = spec["views"]
+                info_path.write_text(json.dumps(info), encoding="utf-8")
+        info = json.loads(info_path.read_text(encoding="utf-8"))
+        return {**info, "image_url": f"/files/{job_id}/view/{key}.png"}
+
+    @app.get("/api/jobs/{job_id}/rig")
+    def rig_report_of(job_id: str) -> dict:
+        """The skeleton of a finished rigged model, judged: joints in 0..1 body-map coordinates (what `guidance`
+        of the rig action takes back), pose, quality, and what looks wrong with how to fix it."""
+        src = get_done(job_id)
+        if not ((src.get("result") or {}).get("metrics") or {}).get("joints"):
+            raise HTTPException(409, "este modelo não tem esqueleto: faça o rig antes")
+        report = rig_report.build_report(src)
+        report["skeleton_url"] = f"/api/jobs/{job_id}/rig/skeleton"
+        return report
+
+    @app.get("/api/jobs/{job_id}/rig/skeleton")
+    def rig_skeleton(job_id: str) -> Response:
+        """The body map with a 0..1 grid, the bones drawn and every joint named."""
+        src = get_done(job_id)
+        metrics = (src.get("result") or {}).get("metrics") or {}
+        body_map = file_of(rig_report.rig_view_url(src, "body_map"))
+        if not metrics.get("joints") or body_map is None:
+            raise HTTPException(409, "este modelo não tem esqueleto com mapa do corpo: faça o rig antes")
+        png = rig_report.draw_skeleton(body_map.read_bytes(), rig_report.joints_uv(metrics))
+        return Response(png, media_type="image/png")
 
     @app.get("/api/jobs/{job_id}/export/{fmt}")
     def export(job_id: str, fmt: str) -> FileResponse:

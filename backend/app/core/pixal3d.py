@@ -81,3 +81,53 @@ def resolve_engine(requested: str | None, *, available: bool, texture: bool, pre
             raise ValueError(blocker)
         return "pixal3d"
     return "pixal3d" if available and not blocker and preset in AUTO_KINDS else "hunyuan"
+
+
+# ---------------------------------------------------------------- advice: tell the agent when the other engine is better
+INSTALL_STEPS = (
+    "git clone https://github.com/IgorAherne/Pixal3D <home>/app; git -C <home>/app checkout e325e0c; "
+    "py -3.11 -m venv <home>/venv; <home>/venv/Scripts/python.exe <home>/app/install.py"
+)
+# share of the texture atlas some camera saw; under it the default engine's back is mostly an average. Measured on 5 photos
+# (2026-12-18): firewood 0.44 and gas nozzle 0.55 were better in Pixal3D; pump 0.60, VCR 0.78, VHS 0.75 better in the default.
+SMEARED_BELOW = 0.58
+
+
+def install_info(st: dict | None = None) -> dict:
+    """What to download and where, for an agent (or person) that sees Pixal3D is not installed."""
+    st = st or status()
+    return {
+        "recommended_for": list(AUTO_KINDS),
+        "why": "Characters and creatures come out with clean faces, hair, sides and back; the default engine paints "
+               "what the picture does not show as a blurred average of colours.",
+        "needs": "Windows, NVIDIA GPU with 8 GB (CUDA 12.8), 16 GB RAM, ~40 GB disk (26 GB of weights), Python 3.11",
+        "steps": INSTALL_STEPS.replace("<home>", st["path"]),
+        "missing": st["missing"],
+        "doc": "docs/PIXAL3D.md",
+    }
+
+
+def advice_for_job(job: dict) -> dict | None:
+    """Should this finished model have been made by Pixal3D? None when it was or when there is no reason to think so.
+    Reasons: a character/creature on the default engine, or a default-engine texture whose unseen part (the sides and
+    back) was mostly filled by averaging. `how` is what to call; whether it is installed is `get_status().pixal3d`."""
+    res = job.get("result") or {}
+    if job.get("status") != "done" or any(s.get("worker", "").startswith("pixal3d") for s in res.get("stages", [])):
+        return None
+    params = job.get("params") or {}
+    metrics = res.get("metrics") or {}
+    seen = metrics.get("texture_seen")
+    reasons = []
+    if params.get("preset") in AUTO_KINDS and params.get("texture") is not False:
+        reasons.append(f"it is a {params['preset']}: Pixal3D gives clean sides and back")
+    if isinstance(seen, (int, float)) and seen < SMEARED_BELOW and params.get("paint") != "faces":
+        reasons.append(f"only {seen:.0%} of its texture was seen by a camera, the rest is a blurred colour average")
+    if not reasons:
+        return None
+    return {
+        "engine": "pixal3d",
+        "why": "; ".join(reasons),
+        "how": "Worth a try, not a certainty (boxy or flat hard-surface things are often better in the default engine): "
+               "regenerate_model(job_id, engine='pixal3d') and compare with compare_models. If get_status().pixal3d.available "
+               "is false it is not installed: tell the user and give get_status().pixal3d.install (steps, size, needs).",
+    }

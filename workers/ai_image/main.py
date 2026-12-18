@@ -7,6 +7,7 @@ params:
   preset     character | creature | object | ...                                [""]
   edit_from  image to edit instead of generating from scratch                    [null]
   refs       reference pictures (paths, 1-4): draw `prompt` guided by them         [[]]
+  pose       "tpose" | "apose": the arm pose a biped is drawn in (humanoids: T-pose by default)  [""]
   geometric  a hard-surface version: few big flat faces, details printed flat      [false]
              (the geometric look: the shape stays simple, each side is painted later)
 
@@ -55,10 +56,10 @@ def main(ctx: StageContext) -> dict:
     idea = str(p.get("prompt") or "").strip()
     preset = str(p.get("preset") or "")
     rig_type = str(p.get("rig_type") or "")
-    pose_hint, cam_hint = ai.body_pose_hint(idea, str(p.get("style") or ""), preset, rig_type)
+    pose_hint, cam_hint = ai.body_pose_hint(idea, str(p.get("style") or ""), preset, rig_type, str(p.get("pose") or ""))
     if p.get("geometric"):
         suffix = ai.GEOMETRIC_PROMPT_SUFFIX
-    elif preset in ("character", "roblox") or rig_type == "humanoid":
+    elif preset in ("character", "roblox") or rig_type == "humanoid" or str(p.get("pose") or "") in ai.POSE_NAMES:
         suffix = ai.OBJECT_PROMPT_SUFFIX
     else:
         # 3/4 slightly-above view yields ~6x lower geometric error than flat front view on props/creatures

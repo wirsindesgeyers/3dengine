@@ -177,3 +177,16 @@ def test_body_pose_hints_and_live_rig_types():
     # Standalone objects default to 3/4 view instead of flat front view
     prompt = sdk_ai.image_prompt_for_3d(None, "wooden treasure chest", suffix=sdk_ai.PROP_PROMPT_SUFFIX)
     assert "three-quarter view" in prompt
+
+
+def test_humanoids_are_drawn_in_a_t_pose_and_animals_ignore_the_pose():
+    from _sdk import ai as sdk_ai
+
+    pose, cam = sdk_ai.body_pose_hint("a knight", preset="character")
+    assert "T-pose" in pose and "horizontal" in pose and "front view" in cam
+    a_pose, _ = sdk_ai.body_pose_hint("a knight", preset="character", pose="apose")
+    assert "A-pose" in a_pose and "45 degrees" in a_pose
+    assert "T-pose" in sdk_ai.body_pose_hint("goblin", preset="creature", pose="tpose")[0]  # a biped creature
+    for idea, rig in (("cobra verde", ""), ("galinha", ""), ("a wolf", ""), ("thing", "serpent"), ("thing", "bird")):
+        assert "pose" not in sdk_ai.body_pose_hint(idea, preset="creature", rig_type=rig, pose="tpose")[0].split(":")[0]
+        assert "T-pose" not in sdk_ai.body_pose_hint(idea, preset="creature", rig_type=rig, pose="tpose")[0]

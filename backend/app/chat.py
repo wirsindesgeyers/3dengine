@@ -166,6 +166,69 @@ def clean_regions(raw) -> list[dict]:
     return out
 
 
+def clean_guidance(raw, rig_types: tuple[str, ...]) -> dict:
+    """What an agent that looked at the model says about its skeleton, in the schema of the vision AI's answer:
+    {rig_type, notes, joints: {name: {u, uy?, v}}, wing_boxes: {L|R: {u, uy?, v}}, extra_regions: [{box, follow}]}
+    (u/uy/v in 0..1 over the body map). Raises ValueError with what is wrong; returns {} for nothing."""
+    if raw in (None, {}, ""):
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("guidance must be an object")
+    out: dict = {}
+    rt = raw.get("rig_type")
+    if rt not in (None, ""):
+        if rt not in rig_types or rt == "auto":
+            raise ValueError(f"guidance.rig_type must be one of {', '.join(t for t in rig_types if t != 'auto')}")
+        out["rig_type"] = rt
+    if raw.get("notes"):
+        out["notes"] = str(raw["notes"])[:140]
+
+    def num(v, where: str) -> float:
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{where} must be a number from 0 to 1") from None
+        if not 0.0 <= f <= 1.0:
+            raise ValueError(f"{where} must be from 0 to 1 (got {f})")
+        return round(f, 4)
+
+    joints = raw.get("joints")
+    if joints not in (None, {}):
+        if not isinstance(joints, dict) or len(joints) > 48:
+            raise ValueError("guidance.joints must be an object with up to 48 joints")
+        out["joints"] = {}
+        for name, spec in joints.items():
+            if not isinstance(spec, dict) or "u" not in spec or "v" not in spec:
+                raise ValueError(f"guidance.joints.{name} needs u and v (and optionally uy)")
+            j = {"u": num(spec["u"], f"joints.{name}.u"), "v": num(spec["v"], f"joints.{name}.v")}
+            if spec.get("uy") is not None:
+                j["uy"] = num(spec["uy"], f"joints.{name}.uy")
+            out["joints"][str(name)[:32]] = j
+    boxes = raw.get("wing_boxes")
+    if boxes not in (None, {}):
+        if not isinstance(boxes, dict):
+            raise ValueError("guidance.wing_boxes must be an object with L and/or R")
+        out["wing_boxes"] = {}
+        for side in ("L", "R"):
+            b = boxes.get(side)
+            if b is None:
+                continue
+            if not isinstance(b, dict) or len(b.get("u") or []) != 2 or len(b.get("v") or []) != 2:
+                raise ValueError(f"guidance.wing_boxes.{side} needs u:[a,b] and v:[a,b] (and optionally uy:[a,b])")
+            out["wing_boxes"][side] = {k: [num(x, f"wing_boxes.{side}.{k}") for x in b[k]] for k in ("u", "uy", "v") if b.get(k)}
+    regs = raw.get("extra_regions")
+    if regs not in (None, []):
+        if not isinstance(regs, list):
+            raise ValueError("guidance.extra_regions must be a list of {box, follow}")
+        out["extra_regions"] = []
+        for r in regs[:8]:
+            box = clean_box(r.get("box")) if isinstance(r, dict) else None
+            if not box or r.get("follow") not in FOLLOW:
+                raise ValueError("each guidance.extra_regions item needs box [x0,y0,x1,y1] in 0..1 and a valid follow")
+            out["extra_regions"].append({"box": box, "follow": r["follow"]})
+    return out
+
+
 def plan(message: str, job: dict | None, hist: list[dict], settings: dict, images: list[tuple[str, bytes]],
          project: dict | None = None, region: list[float] | None = None) -> dict:
     """-> {"action", "params", "reply", "via": "ia" | "palavras-chave"}. `images`: (label, png) pairs:

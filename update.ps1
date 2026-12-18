@@ -9,6 +9,7 @@
     2. Python packages, only if their lock files changed      -> uv sync
     3. setup.ps1 again, only if it changed (pinned third-party code, new steps)
     4. web UI, only if frontend/ changed                       -> npm ci / npm run build
+    5. agent skills, only if they changed AND were installed   -> 3de install-skill
   Models, creations and settings live in storage/ and are never touched.
   The result goes to storage/update.log (the app shows its last line).
 
@@ -77,6 +78,15 @@ try {
       }
       Write-Host "`nMontando a interface..." -ForegroundColor Cyan
       Run npm @("run", "build", "--silent") $front
+    }
+    # the agent skills were copied to ~/.claude/skills by `3de install-skill`: refresh that copy (only when it exists)
+    $skillCopy = Join-Path $HOME ".claude/skills/3dengine/SKILL.md"
+    if ((Test-Path $skillCopy) -and ($changed -match '^cli/(SKILL\.md|skills/)')) {
+      Write-Host "`nAtualizando as skills do agente..." -ForegroundColor Cyan
+      $py = Join-Path $PSScriptRoot "backend/.venv/Scripts/python.exe"
+      if (-not (Test-Path $py)) { $py = "python" }
+      try { Run $py @((Join-Path $PSScriptRoot "cli/3de.py"), "install-skill") }
+      catch { Log "aviso: não deu para atualizar as skills ($($_.Exception.Message)); rode: 3de install-skill" Yellow }
     }
     Log "ok: atualizado de $($before.Substring(0, 7)) para $($after.Substring(0, 7))" Green
   }

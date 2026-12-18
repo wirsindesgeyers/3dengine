@@ -61,6 +61,7 @@ def main(ctx: StageContext) -> dict:
         "arm_lift": p.get("arm_lift") or "normal",
         "rig_type": p.get("rig_type") or "auto",
         "ai_rig": p.get("ai_rig", True),
+        "guidance": p.get("guidance") or None,
         "ref_images": p.get("ref_images") or [],
         "preset": p.get("preset") or "",
         "body_map_png": str(ctx.out("body_map.png")),

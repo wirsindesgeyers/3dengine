@@ -62,6 +62,9 @@ def mcp_env(tmp_path):
         resolve_spec=dummy_spec,
     )
     app = create_app(h, serve_frontend=False)
+    # never ask the real GitHub from a test: the update check is whatever the test says
+    h.updater.update_for_test = {"supported": False, "reason": "test", "behind": 0}
+    h.updater.check = lambda refresh=False: {**h.updater.update_for_test, "dirty": []}
     mcp = create_mcp_server(
         base_url="http://testserver",
         auto_start=False,
@@ -134,17 +137,35 @@ def test_paid_ai_is_read_from_the_stages_that_ran():
 
 
 @pytest.mark.anyio
-async def test_mcp_picture_as_is_variations_and_comparison(mcp_env):
+async def test_mcp_picture_as_is_variations_and_comparison(mcp_env, monkeypatch):
     mcp, h, app, tmp_path = mcp_env
+    monkeypatch.setenv("HARNESS_PIXAL3D_HOME", str(tmp_path / "no-pixal3d"))
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
             await c.put("/api/settings", json={"image": {"provider": "openai", "api_key": "sk-test-1234"}})
             status = json.loads((await mcp.call_tool("get_status", {"auto_start": False})).content[0].text)
-            assert status["warnings"] == []
+            # a missing Pixal3D is said out loud, with what to download (the agent can tell the user)
+            assert len(status["warnings"]) == 1 and "Pixal3D" in status["warnings"][0]
+            install = status["pixal3d"]["install"]
+            assert "git clone" in install["steps"] and str(tmp_path / "no-pixal3d") in install["steps"] and install["missing"]
+            # a new version on GitHub reaches the agent too, with how the user updates
+            h.updater.update_for_test = {"supported": True, "behind": 2, "current": "abc1234", "latest": "def5678",
+                                         "commits": [{"title": "Rig melhor"}, {"title": "Skills"}]}
+            status = json.loads((await mcp.call_tool("get_status", {"auto_start": False})).content[0].text)
+            assert any("2 new change" in w and "3de update --apply" in w and "Rig melhor" in w for w in status["warnings"])
+            assert status["update"]["behind"] == 2
+            h.updater.update_for_test = {"supported": False, "reason": "test", "behind": 0}
+            # an MCP process that started before the files changed says so
+            from app import mcp_server as mcpmod
+            was = mcpmod._BOOT_CODE
+            mcpmod._BOOT_CODE = "older-process"
+            status = json.loads((await mcp.call_tool("get_status", {"auto_start": False})).content[0].text)
+            assert any("restart this" in w and "MCP server process" in w for w in status["warnings"])
+            mcpmod._BOOT_CODE = was
             running = h.code
             h.code = "an-older-server"
             status = json.loads((await mcp.call_tool("get_status", {"auto_start": False})).content[0].text)
-            assert "restart" in status["warnings"][0]
+            assert any("restart" in w for w in status["warnings"])
             h.code = running
 
             proj = json.loads((await mcp.call_tool("create_project", {"name": "Hard", "target": "free"})).content[0].text)
@@ -433,6 +454,8 @@ def test_cli_picture_as_is_variations_and_skill_install(monkeypatch, capsys, tmp
     text = skill.read_text(encoding="utf-8")
     assert "create_model(image=" in text and str(cli.ROOT) in text and "<pasta-do-3dengine>" not in text
     assert [f.read_text(encoding="utf-8") for f in skill.parent.glob("*.bak")] == ["old skill"]
+    for name in ("3dengine-rigging", "3dengine-workbench", "3dengine-animation", "3dengine-texture"):
+        assert (tmp_path / name / "SKILL.md").read_text(encoding="utf-8").startswith("---")
 
     # a picture used as it is never becomes a paid redraw because the project is "geometrico"
     sent: list[bytes] = []
@@ -503,3 +526,217 @@ def test_cli_direct_actions_and_mcp_config(monkeypatch, capsys, tmp_path):
 
     assert cli.main(["stylize", "j1", "psx", "--pixels", "96", "--dither"]) == 0
     assert calls[-1] == ("POST", "/api/jobs/j1/actions/stylize", {"preset": "psx", "pixels": 96, "dither": True})
+
+
+@pytest.mark.anyio
+async def test_pose_redraws_a_picture_only_when_asked_and_warns_about_arms_at_the_sides(mcp_env):
+    mcp, h, app, tmp_path = mcp_env
+    from app.jobs_api import REPOSE_PROMPT
+    from app.mcp_server import pose_warnings
+
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
+            await c.put("/api/settings", json={"image": {"provider": "openai", "api_key": "sk-test-1234"}})
+            await mcp.call_tool("create_project", {"name": "Pose", "target": "free"})
+            picture = tmp_path / "knight.png"
+            picture.write_bytes(_rgb_png())
+
+            # a picture as it is stays as it is, also when the arms are never looked at
+            kept = await mcp.call_tool("create_model", {"image": str(picture), "kind": "character",
+                                                        "wait": True, "wait_timeout_s": 30})
+            job = h.store.get(json.loads(kept.content[0].text)["id"])
+            assert not job["pipeline"].startswith("ref_") and "pose" not in job["params"]
+
+            # pose="tpose": the same picture is redrawn (paid) with the fixed "same character" prompt
+            made = await mcp.call_tool("create_model", {"image": str(picture), "kind": "character",
+                                                        "pose": "tpose", "wait": True, "wait_timeout_s": 30})
+            job = h.store.get(json.loads(made.content[0].text)["id"])
+            assert job["pipeline"].startswith("ref_") and job["params"]["pose"] == "tpose"
+            assert job["params"]["prompt"] == REPOSE_PROMPT and job["params"]["refs"]
+            assert job["title"] == "knight"  # not the long automatic prompt
+            assert "paid" in made.content[-1].text and "tpose" in made.content[-1].text
+
+            # keep never redraws; the pose does not apply to your own views or a mesh
+            kept = await mcp.call_tool("create_model", {"image": str(picture), "pose": "keep",
+                                                        "wait": True, "wait_timeout_s": 30})
+            job = h.store.get(json.loads(kept.content[0].text)["id"])
+            assert not job["pipeline"].startswith("ref_") and job["params"]["pose"] == "keep"
+            with pytest.raises(Exception, match="pose"):
+                await mcp.call_tool("create_model", {"views": [str(picture), str(picture)], "pose": "tpose"})
+            mesh = tmp_path / "x.glb"
+            mesh.write_bytes(b"glTF")
+            with pytest.raises(Exception, match="pose"):
+                await mcp.call_tool("create_model", {"image": str(mesh), "pose": "tpose"})
+            r = await c.post("/api/jobs", files={"file": ("a.png", _rgb_png())}, data={"pose": "sideways"})
+            assert r.status_code == 422
+
+    assert pose_warnings({"arms": "t_pose"}) == [] and pose_warnings({"arms": "a_pose"}) == []
+    assert "tpose" in pose_warnings({"arms": "arms_down"})[0] and "PAID" in pose_warnings({"arms": "arms_down"})[0]
+    assert pose_warnings({"arms": "unknown"}) and pose_warnings({"arms": "arms_up"})
+    from app.mcp_server import _summarize_job
+
+    done = {"id": "j", "status": "done", "result": {"metrics": {"body_pose": {"arms": "arms_down"}}}, "params": {}}
+    assert _summarize_job(done)["warnings"] and _summarize_job(done)["body_pose"]["arms"] == "arms_down"
+
+
+_RIG_METRICS = {
+    "rig_type": "humanoid", "detected": True, "height": 2.0, "bones": 16, "poses": ["Idle", "Walk", "Wave", "Jump"],
+    "body_map": {"x0": -1.0, "x1": 1.0, "z0": 0.0, "z1": 2.0}, "side_map": {"y0": -0.5, "y1": 0.5, "z0": 0.0, "z1": 2.0},
+    "body_pose": {"arms": "t_pose", "arm_angle_deg": {"L": 90, "R": 90}},
+    "rig_quality": {"stretch_max": 9.0, "torn_pct": 6.0, "bleed_pct": 0.0, "worst_clip": "Cheer", "ok": False},
+    # the left arm is far shorter than the right one: the measurement was fooled
+    "joints": {"neck": [0, 0, 1.6], "head_top": [0, 0, 2.0], "shoulderL": [0.2, 0, 1.5], "elbowL": [0.3, 0, 1.5],
+               "wristL": [0.4, 0, 1.5], "handL": [0.45, 0, 1.5], "shoulderR": [-0.2, 0, 1.5], "elbowR": [-0.6, 0, 1.5],
+               "wristR": [-0.9, 0, 1.5], "handR": [-0.95, 0, 1.5]},
+}
+
+
+@pytest.mark.anyio
+async def test_the_agent_can_judge_a_skeleton_and_correct_joints_for_free(mcp_env):
+    mcp, h, app, tmp_path = mcp_env
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
+            await c.put("/api/settings", json={"image": {"provider": "openai", "api_key": "sk-test-1234"}})
+            await mcp.call_tool("create_project", {"name": "Rig", "target": "free"})
+            picture = tmp_path / "hero.png"
+            picture.write_bytes(_rgb_png())
+            made = await mcp.call_tool("create_model", {"reference_images": [str(picture)], "direct": True,
+                                                        "wait": True, "wait_timeout_s": 30})
+            job_id = json.loads(made.content[0].text)["id"]
+            jdir = h.queue.job_dir(job_id)
+
+            # no skeleton yet: a clear answer, not a crash
+            assert (await c.get(f"/api/jobs/{job_id}/rig")).status_code == 409
+            with pytest.raises(Exception, match="skeleton|esqueleto|rig"):
+                await mcp.call_tool("inspect_rig", {"job_id": job_id})
+
+            (jdir / "body_map.png").write_bytes(_rgb_png((80, 80, 80), (200, 200)))
+            (jdir / "poses.png").write_bytes(_rgb_png((90, 90, 90), (512, 128)))
+            res = dict(h.store.get(job_id).get("result") or {})
+            res["metrics"] = dict(_RIG_METRICS)
+            res["rig_views"] = {"body_map": f"/files/{job_id}/body_map.png", "poses": f"/files/{job_id}/poses.png"}
+            h.store.update(job_id, result=res)
+
+            rep = (await c.get(f"/api/jobs/{job_id}/rig")).json()
+            assert rep["joints"]["neck"] == {"u": 0.5, "uy": 0.5, "v": 0.2}  # the coordinates guidance takes back
+            assert rep["joints"]["shoulderL"]["u"] == 0.6
+            assert any("arms were measured" in f["what"] for f in rep["findings"])  # the shield-like short arm
+            assert any("Skin deforms" in f["what"] for f in rep["findings"])
+            png = (await c.get(rep["skeleton_url"])).content
+            assert png.startswith(b"\x89PNG")
+
+            seen = await mcp.call_tool("inspect_rig", {"job_id": job_id})
+            assert json.loads(seen.content[0].text)["joints"]["neck"]["v"] == 0.2
+            assert len([b for b in seen.content if b.type == "image"]) == 2  # skeleton + poses
+
+            # the finished job's summary already carries the findings
+            from app.mcp_server import _summarize_job
+            assert _summarize_job(h.store.get(job_id))["rig_findings"]
+
+            # the agent's own reading: validated, kept for the next rig, and no paid vision call
+            bad = await c.post(f"/api/jobs/{job_id}/actions/rig", json={"guidance": {"joints": {"elbowL": {"u": 1.7, "v": 0.4}}}})
+            assert bad.status_code == 422
+            assert (await c.post(f"/api/jobs/{job_id}/actions/rig", json={"guidance": {"rig_type": "dragon"}})).status_code == 422
+            good = {"joints": {"elbowL": {"u": 0.8, "v": 0.4}}, "extra_regions": [{"box": [0.1, 0.1, 0.4, 0.3], "follow": "Head"}]}
+            fixed = await mcp.call_tool("rig_model", {"job_id": job_id, "guidance": good, "wait": False})
+            new_job = h.store.get(json.loads(fixed.content[0].text)["job"]["id"])
+            assert new_job["params"]["guidance"]["joints"]["elbowL"] == {"u": 0.8, "v": 0.4}
+            assert new_job["params"]["guidance"]["extra_regions"][0]["follow"] == "Head"
+            cleared = await mcp.call_tool("rig_model", {"job_id": job_id, "guidance": {}, "wait": False})
+            assert not h.store.get(json.loads(cleared.content[0].text)["job"]["id"])["params"].get("guidance")
+
+
+def test_engine_advice_points_at_pixal3d_only_where_it_would_have_been_better():
+    from app.core.pixal3d import advice_for_job
+
+    def job(engine_worker, preset, seen=None, **params):
+        return {"status": "done", "params": {"preset": preset, "texture": True, **params},
+                "result": {"stages": [{"worker": engine_worker}], "metrics": {} if seen is None else {"texture_seen": seen}}}
+
+    assert advice_for_job(job("pixal3d_gen", "character")) is None  # already made by it
+    assert "character" in advice_for_job(job("shape_hy3d", "character"))["why"]
+    smeared = advice_for_job(job("shape_hy3d", "object", seen=0.55))
+    assert smeared and "55%" in smeared["why"] and "regenerate_model" in smeared["how"] and "get_status" in smeared["how"]
+    assert advice_for_job(job("shape_hy3d", "object", seen=0.7)) is None
+    assert advice_for_job(job("shape_hy3d", "object")) is None
+    assert advice_for_job(job("shape_hy3d", "object", seen=0.3, paint="faces")) is None  # painted face by face, not smeared
+    assert advice_for_job({**job("shape_hy3d", "character"), "status": "running"}) is None
+
+
+def test_view_requests_are_checked_before_blender_starts():
+    from app.view_spec import normalize
+
+    four = normalize({})  # the default: a turntable of 4
+    assert [v["yaw"] for v in four["views"]] == [0, 90, 180, 270] and four["cols"] == 4
+    assert len(normalize({"preset": "turntable8"})["views"]) == 8
+
+    # a clip preset spreads its frames over one cycle of that clip (names match by prefix)
+    walk = normalize({"preset": "clip", "clip": "walk", "frames": 4, "yaw": 35}, {"Walk": (1, 33), "Idle": (1, 60)})
+    assert [v["frame"] for v in walk["views"]] == [1, 9, 17, 25] and {v["yaw"] for v in walk["views"]} == {35.0}
+    assert all(v["clip"] == "walk" for v in walk["views"])
+
+    # the agent's own cameras take the default shading and pose of the request
+    mixed = normalize({"views": [{"yaw": 90}, {"yaw": 0, "shading": "clay"}], "shading": "weights", "bone": "Head",
+                       "pose": {"LeftUpperArm": [0, 0, 80]}})
+    assert [v["shading"] for v in mixed["views"]] == ["weights", "clay"]
+    assert mixed["views"][0]["pose"]["LeftUpperArm"] == [0.0, 0.0, 80.0]
+
+    for bad, why in (
+        ({"shading": "weights"}, "bone"),
+        ({"preset": "weights"}, "bone"),
+        ({"preset": "clip"}, "clip"),
+        ({"preset": "clip", "clip": "Moonwalk"}, "desconhecida"),  # only when the model's clips are known
+        ({"views": [{"yaw": 0, "boo": 1}]}, "desconhecidos"),
+        ({"views": [{"box": [0.5, 0.5, 0.5, 0.9]}]}, "pequena"),
+        ({"views": [{"pose": {"Head": [1, 2]}}]}, "rx, ry, rz"),
+        ({"views": [{"elev": 120}]}, "elev"),
+        ({"views": [{}] * 17}, "16"),
+        ({"preset": "spin"}, "preset"),
+    ):
+        with pytest.raises(ValueError, match=why):
+            normalize(bad, {"Walk": (1, 33)})
+
+
+@pytest.mark.anyio
+async def test_the_viewer_endpoint_rejects_a_bad_request_and_the_skills_are_served(mcp_env):
+    mcp, h, app, tmp_path = mcp_env
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
+            await mcp.call_tool("create_project", {"name": "View", "target": "free"})
+            picture = tmp_path / "hero.png"
+            picture.write_bytes(_rgb_png())
+            made = await mcp.call_tool("create_model", {"reference_images": [str(picture)], "direct": True,
+                                                        "wait": True, "wait_timeout_s": 30})
+            job_id = json.loads(made.content[0].text)["id"]
+            model = h.queue.job_dir(job_id) / "model.glb"
+            model.write_bytes(b"glTF")
+            res = dict(h.store.get(job_id).get("result") or {})
+            res["model_url"] = f"/files/{job_id}/model.glb"
+            h.store.update(job_id, result=res)
+            r = await c.post(f"/api/jobs/{job_id}/view", json={"shading": "weights"})
+            assert r.status_code == 422 and "bone" in r.json()["detail"]
+            with pytest.raises(Exception, match="not finished|bone|422"):
+                await mcp.call_tool("view_model", {"job_id": job_id, "shading": "weights"})
+
+    # the playbooks reach harnesses without skills: as a tool and as resources
+    listing = (await mcp.call_tool("read_skill", {})).content[0].text
+    for name in ("3dengine", "3dengine-rigging", "3dengine-workbench", "3dengine-animation", "3dengine-texture"):
+        assert f"- {name}:" in listing
+        assert f"3dengine://skill/{name}" in {str(r.uri) for r in await mcp.list_resources()}
+    rigging = (await mcp.call_tool("read_skill", {"name": "3dengine-rigging"})).content[0].text
+    assert "guidance" in rigging and "shoulderL" in rigging and rigging.startswith("---")
+    with pytest.raises(Exception, match="No skill named"):
+        await mcp.call_tool("read_skill", {"name": "nope"})
+
+
+def test_rig_findings_read_what_a_program_can_see_and_stay_quiet_on_a_good_rig():
+    from app.rig_report import rig_findings
+
+    good = {**_RIG_METRICS, "rig_quality": {"ok": True, "stretch_max": 1.2, "torn_pct": 0.1, "bleed_pct": 0.0}}
+    good["joints"] = {**good["joints"], "elbowL": [0.6, 0, 1.5], "wristL": [0.9, 0, 1.5], "handL": [0.95, 0, 1.5]}
+    assert rig_findings(good) == []
+    assert rig_findings({**good, "detected": False})[0]["severity"] == "high"
+    down = rig_findings({**good, "body_pose": {"arms": "arms_down"}})
+    assert "tpose" in down[0]["fix"] and "guidance" in down[0]["fix"]
+    raised = {**good, "joints": {**good["joints"], "handL": [0.45, 0, 2.2]}}
+    assert any("above the head" in f["what"] for f in rig_findings(raised))

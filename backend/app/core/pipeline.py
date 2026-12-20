@@ -142,18 +142,33 @@ def _tex(p: dict, prev: Path, hist: dict) -> dict:
 def _tex_pbr(p: dict, prev: Path, hist: dict) -> dict:
     bg = hist.get("bg_remove")
     image = bg or hist["input"]
+    shape = hist.get("shape_hy3d")
+    post = hist.get("postprocess") or {}
     out = {
         "mesh": str(prev),
         "image": str(image["path"]),
+        "highpoly": str(shape["path"]) if shape and not p.get("flat") else None,
+        "transform": (post.get("data") or {}).get("transform"),
         "texture_size": int(p.get("texture_size", 2048)),
         "resolution": int(p.get("pbr_resolution", 1024)),
         "seed": int(p.get("seed", 1234)),
         "flat": bool(p.get("flat", False)),
+        "finish_inline": True,
+        "reference_projection": bool(p.get("reference_projection", True)),
+        "color_match": str(p.get("color_match") or "oklab"),
+        "feather": bool(p.get("feather", True)),
+        "moge_normal_detail": bool(p.get("moge_normal_detail", True)),
     }
+    if p.get("reference_strength") is not None:
+        out["reference_strength"] = p["reference_strength"]
     if p.get("pbr_backend"):
         out["backend"] = str(p["pbr_backend"])
     if p.get("save_moge_normal") is not None:
         out["save_moge_normal"] = bool(p["save_moge_normal"])
+    if p.get("turnaround_path"):
+        out["turnaround_path"] = str(p["turnaround_path"])
+    if p.get("extra_views"):
+        out["extra_views"] = p["extra_views"]
     return out
 
 
@@ -310,7 +325,7 @@ PIPELINES: dict[str, Pipeline] = {
     "edit_to_3d_tex": Pipeline("edit_to_3d_tex", "Edição por IA → 3D", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX)),
     # applied to a finished job (params.source_job): reuses its image, dense mesh and decimated mesh
     "texture_existing": Pipeline("texture_existing", "Texturizar modelo pronto", (TEX,)),
-    "texture_existing_pbr": Pipeline("texture_existing_pbr", "Texturizar PBR 3D", (TEX_PBR, TEX_PBR_FINISH)),
+    "texture_existing_pbr": Pipeline("texture_existing_pbr", "Texturizar PBR 3D", (TEX_PBR,)),
     "rig_existing": Pipeline("rig_existing", "Criar esqueleto", (RIG,)),
     "retopo_existing": Pipeline("retopo_existing", "Retopologia quad", (RETOPO,)),
     # retro look (PSX, pixel art) on the texture of a finished model (seed_from="unstyled")
@@ -321,13 +336,13 @@ PIPELINES: dict[str, Pipeline] = {
     "reprocess_existing": Pipeline("reprocess_existing", "Refazer malha", (POST,)),
     "reprocess_tex_existing": Pipeline("reprocess_tex_existing", "Refazer malha e textura", (POST_FOR_TEX, TEX)),
     "reprocess_tex_existing_pbr": Pipeline("reprocess_tex_existing_pbr", "Refazer malha e textura PBR 3D",
-                                           (POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
-    # Hunyuan3D-2 shape + 3D PBR texture flow (Pixal3D venv + TRELLIS.2 shape encoder)
-    "image_to_3d_pbr": Pipeline("image_to_3d_pbr", "Imagem → 3D PBR", (BG, SHAPE, POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
-    "rgba_to_3d_pbr": Pipeline("rgba_to_3d_pbr", "Imagem recortada → 3D PBR", (SHAPE, POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
-    "text_to_3d_pbr": Pipeline("text_to_3d_pbr", "Texto → 3D PBR", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
-    "ref_to_3d_pbr": Pipeline("ref_to_3d_pbr", "Referência + texto → 3D PBR", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
-    "edit_to_3d_pbr": Pipeline("edit_to_3d_pbr", "Edição por IA → 3D PBR", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
+                                           (POST_FOR_TEX, TEX_PBR)),
+    # Hunyuan3D-2 shape + inline TRELLIS.2/Pixal3D 3D PBR texture + front projection/OKLab/normal bake
+    "image_to_3d_pbr": Pipeline("image_to_3d_pbr", "Imagem → 3D PBR", (BG, SHAPE, POST_FOR_TEX, TEX_PBR)),
+    "rgba_to_3d_pbr": Pipeline("rgba_to_3d_pbr", "Imagem recortada → 3D PBR", (SHAPE, POST_FOR_TEX, TEX_PBR)),
+    "text_to_3d_pbr": Pipeline("text_to_3d_pbr", "Texto → 3D PBR", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX_PBR)),
+    "ref_to_3d_pbr": Pipeline("ref_to_3d_pbr", "Referência + texto → 3D PBR", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX_PBR)),
+    "edit_to_3d_pbr": Pipeline("edit_to_3d_pbr", "Edição por IA → 3D PBR", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX_PBR)),
     # geometric look: a hard-surface picture from the image AI, then every side painted on its own
     "geo_to_3d": Pipeline("geo_to_3d", "Geométrico → 3D", (AI_IMAGE, BG, SHAPE, POST)),
     "geo_to_3d_tex": Pipeline("geo_to_3d_tex", "Geométrico → 3D pintado por face", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, FACES)),

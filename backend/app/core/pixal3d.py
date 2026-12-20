@@ -88,9 +88,11 @@ def unavailable_message(st: dict) -> str:
 
 
 def resolve_engine(requested: str | None, *, available: bool, texture: bool, preset: str = "", paint: str = "",
-                   has_views: bool = False, mesh_input: bool = False, cut_out_possible: bool = True) -> str:
-    """-> "hunyuan" or "pixal3d". An explicit "pixal3d" that cannot work raises ValueError; "auto" falls
-    back to the default engine instead."""
+                   has_views: bool = False, mesh_input: bool = False, cut_out_possible: bool = True,
+                   pbr_available: bool = False) -> str:
+    """-> "hunyuan" or "pixal3d". An explicit "pixal3d" that cannot work raises ValueError; "auto"
+    prefers the unified hybrid Hunyuan3D-2 + TRELLIS.2 PBR pipeline whenever `pbr_available=True`,
+    otherwise falls back to Pixal3D for textured characters/creatures if installed."""
     requested = requested or "auto"
     if requested not in ENGINES:
         raise ValueError(f"engine deve ser um de {', '.join(ENGINES)}")
@@ -111,6 +113,8 @@ def resolve_engine(requested: str | None, *, available: bool, texture: bool, pre
         if blocker:
             raise ValueError(blocker)
         return "pixal3d"
+    if pbr_available:
+        return "hunyuan"
     return "pixal3d" if available and not blocker and preset in AUTO_KINDS else "hunyuan"
 
 

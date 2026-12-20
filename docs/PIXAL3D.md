@@ -83,10 +83,10 @@ encontrado e o que falta.
 
 ## Textura PBR sobre a malha do Hunyuan3D-2 (`texture_pbr`)
 
-Quando o encoder de forma `shape_enc_next_dc_f16c32_fp16` (676 MB) está em `storage/models/trellis2_shape_enc/` **e** os pesos de textura do `microsoft/TRELLIS.2-4B` (`slat_flow_imgshape2tex_dit_1_3B_1024_bf16` + `tex_dec_next_dc_f16c32_fp16`, ~3,5 GB) estão em `storage/models/trellis2_tex/` (ou, como fallback, os pesos de textura do Pixal3D), o motor principal (`hunyuan`) usa automaticamente o fluxo `*_pbr`:
+Quando o encoder de forma `shape_enc_next_dc_f16c32_fp16` (676 MB) está em `storage/models/trellis2_shape_enc/` **e** os pesos de textura do `microsoft/TRELLIS.2-4B` (`slat_flow_imgshape2tex_dit_1_3B_1024_bf16` + `tex_dec_next_dc_f16c32_fp16`, ~3,5 GB) estão em `storage/models/trellis2_tex/` (ou, como fallback, os pesos de textura do Pixal3D), `auto` unifica **todos** os modelos no fluxo híbrido `*_pbr` (Hunyuan3D-2 reto + PBR 3D):
 
-1. `texture_pbr` (`backend="auto"` prefere `trellis2`, usando INT8 de **1,38 GB** em GPU): codifica a malha reta do Hunyuan3D-2, gera `baseColor` + `metallic` + `roughness` reais em 360° e reduz a grade automaticamente para caber com folga em 8 GB.
-2. `texture_hy3d` (`pbr_dir`) projeta a foto original na frente (e um `turnaround_path` gratuito de 4 vistas, quando enviado), faz transferência de cor perceptual em **OKLab (3 bandas)** com **feathering suave** na costura, assa o `normal.png` da malha densa (com micro-relevo opcional do MoGe-2) e exporta o `.glb` PBR final (`baseColor` + `metallicRoughness` + `normal`).
+1. Etapa única `texture_pbr` (`backend="auto"` prefere `trellis2` INT8, **1,38 GB** em GPU): codifica a malha reta do Hunyuan3D-2, gera `baseColor` + `metallic` + `roughness` reais em 360° e, **no mesmo processo quente** (`finish.py`, sem cold-start de `texture_hy3d`), projeta a foto frontal (e um `turnaround_path` gratuito de 4 vistas, com fallback `base_azim=0` para fotos 3/4), aplica **OKLab (3 bandas)** + **feathering suave** na costura, assa o `normal.png` da malha densa (com micro-relevo opcional do MoGe-2) e exporta o `.glb` PBR final (`baseColor` + `metallicRoughness` + `normal`).
+2. `engine="pixal3d"` continua disponível como escolha manual explícita para casos em que você queira geometria 3D modelada nas costas (ex.: alça de escudo).
 
 Benchmark medido (RTX 4060 8 GB, 10 props):
 - **TRELLIS.2 INT8 (`4,2 GB`):** mediana **28,5 s**, pior caso **32,6 s**, pico **5 524 MB VRAM**, ΔE OKLab **0,1230**, salto de costura **0,0386** (`-64%`).

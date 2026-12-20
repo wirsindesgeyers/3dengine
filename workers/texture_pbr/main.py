@@ -143,7 +143,8 @@ def _ensure_uvs(mesh, verts_cube):
     return unwrapped, new_v_np, uv_gltf
 
 
-def _bake_pbr(mesh_with_uv, verts_cube, coords, attrs, attr_layout, resolution: int, tex_size: int, ctx: StageContext) -> dict:
+def _bake_pbr(mesh_with_uv, verts_cube, coords, attrs, attr_layout, resolution: int, tex_size: int, ctx: StageContext,
+              *, export_standalone: bool = True) -> dict:
     import nvdiffrast.torch as dr
     import numpy as np
     import torch
@@ -202,20 +203,35 @@ def _bake_pbr(mesh_with_uv, verts_cube, coords, attrs, attr_layout, resolution: 
         metal = metal[iy, ix]
         rough = rough[iy, ix]
 
+    mr_u8 = np.stack([np.full_like(rough, 255), rough, metal], axis=-1)
     albedo_img = Image.fromarray(base, mode="RGB")
     metal_img = Image.fromarray(metal, mode="L")
     rough_img = Image.fromarray(rough, mode="L")
-    mr_img = Image.fromarray(np.stack([np.full_like(rough, 255), rough, metal], axis=-1), mode="RGB")
+    mr_img = Image.fromarray(mr_u8, mode="RGB")
 
-    albedo_png = ctx.out("albedo.png")
     metal_png = ctx.out("metallic.png")
     rough_png = ctx.out("roughness.png")
-    mr_png = ctx.out("metallic_roughness.png")
-    albedo_img.save(albedo_png)
     metal_img.save(metal_png)
     rough_img.save(rough_png)
-    mr_img.save(mr_png)
+    ctx.artifact(metal_png, "image/png", map="metallic")
+    ctx.artifact(rough_png, "image/png", map="roughness")
 
+    stats = {
+        "tris": int(len(mesh_with_uv.faces)),
+        "verts": int(len(mesh_with_uv.vertices)),
+        "uv_coverage": round(float(mask_np.mean()), 4),
+        "metallic_mean": round(float(m_vals.mean()), 4) if m_vals.size else 0.0,
+        "metallic_std": round(float(m_vals.std()), 4) if m_vals.size else 0.0,
+        "roughness_mean": round(float(r_vals.mean()), 4) if r_vals.size else 0.0,
+        "roughness_std": round(float(r_vals.std()), 4) if r_vals.size else 0.0,
+    }
+    if not export_standalone:
+        return {**stats, "_mesh": mesh_with_uv, "_base_u8": base, "_mr_u8": mr_u8}
+
+    albedo_png = ctx.out("albedo.png")
+    mr_png = ctx.out("metallic_roughness.png")
+    albedo_img.save(albedo_png)
+    mr_img.save(mr_png)
     mat = trimesh.visual.material.PBRMaterial(
         name="trellis2_pbr",
         baseColorTexture=albedo_img,
@@ -232,18 +248,7 @@ def _bake_pbr(mesh_with_uv, verts_cube, coords, attrs, attr_layout, resolution: 
                  texture_size=tex_size, maps=["baseColor", "metallicRoughness"])
     ctx.artifact(albedo_png, "image/png", map="baseColor")
     ctx.artifact(mr_png, "image/png", map="metallicRoughness")
-    ctx.artifact(metal_png, "image/png", map="metallic")
-    ctx.artifact(rough_png, "image/png", map="roughness")
-    return {
-        "tris": int(len(out_mesh.faces)),
-        "verts": int(len(out_mesh.vertices)),
-        "size_bytes": os.path.getsize(out_glb),
-        "uv_coverage": round(float(mask_np.mean()), 4),
-        "metallic_mean": round(float(m_vals.mean()), 4) if m_vals.size else 0.0,
-        "metallic_std": round(float(m_vals.std()), 4) if m_vals.size else 0.0,
-        "roughness_mean": round(float(r_vals.mean()), 4) if r_vals.size else 0.0,
-        "roughness_std": round(float(r_vals.std()), 4) if r_vals.size else 0.0,
-    }
+    return {**stats, "size_bytes": os.path.getsize(out_glb)}
 
 
 def main(ctx: StageContext) -> dict:
@@ -498,14 +503,33 @@ def main(ctx: StageContext) -> dict:
     _free()
     t_dec = time.perf_counter() - t
 
-    # 6. UV unwrap (when missing) & bake PBR textures
+    # 6. UV unwrap (when missing) & bake PBR textures (+ inline finish_pbr!)
     ctx.check_cancel()
-    ctx.progress(90, label="Assando mapas na malha", step=6, total=6)
+    finish_inline = bool(p.get("finish_inline", True))
+    ctx.progress(88, label="Assando mapas PBR", step=6, total=6)
     t = time.perf_counter()
     uv_mesh, uv_verts_work, _ = _ensure_uvs(raw_mesh, verts_work)
     attr_layout = {"base_color": slice(0, 3), "metallic": slice(3, 4), "roughness": slice(4, 5), "alpha": slice(5, 6)}
-    bake_stats = _bake_pbr(uv_mesh, uv_verts_work, tex_coords, attrs, attr_layout, resolution, tex_size, ctx)
+    bake_stats = _bake_pbr(
+        uv_mesh, uv_verts_work, tex_coords, attrs, attr_layout, resolution, tex_size, ctx,
+        export_standalone=not finish_inline,
+    )
     t_bake = time.perf_counter() - t
+
+    fin_stats: dict = {}
+    if finish_inline:
+        ctx.check_cancel()
+        ctx.progress(94, label="Projetando frente e normal map", step=6, total=6)
+        from finish import run_finish_inline
+
+        mesh_in = bake_stats.pop("_mesh")
+        base_u8 = bake_stats.pop("_base_u8")
+        mr_u8 = bake_stats.pop("_mr_u8")
+        render_size = int(p.get("render_size") or tex_size)
+        fin_stats = run_finish_inline(
+            ctx, mesh_in, base_u8, mr_u8, p, tex_size, render_size,
+            moge_normal_path=moge_normal_path,
+        )
 
     out = {
         **bake_stats,
@@ -526,6 +550,7 @@ def main(ctx: StageContext) -> dict:
         "flow_s": round(t_flow, 2),
         "dec_s": round(t_dec, 2),
         "bake_s": round(t_bake, 2),
+        **fin_stats,
         "total_s": round(time.perf_counter() - t0, 2),
     }
     if moge_normal_path is not None:

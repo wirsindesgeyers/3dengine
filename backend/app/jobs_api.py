@@ -161,7 +161,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         """The engine a new model really uses (core/pixal3d.resolve_engine); 422 when it cannot."""
         st = pixal3d.status(settingsmod.load(h.storage_dir))
         try:
-            engine = pixal3d.resolve_engine(requested, available=st["available"], **facts)
+            engine = pixal3d.resolve_engine(requested, available=st["available"], pbr_available=pbr_ready(), **facts)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
         if engine == "pixal3d" and not st["available"]:

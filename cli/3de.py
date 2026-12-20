@@ -66,8 +66,8 @@ RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent")
 MAX_FETCH_MB = 25
 ENGINES = ("auto", "hunyuan", "pixal3d")
 POSES = ("auto", "tpose", "apose", "keep")
-ENGINE_HELP = ("motor 3D: auto (Pixal3D para personagem/criatura com textura, se instalado), hunyuan (padrão), "
-               "pixal3d (melhor em rosto, lados e costas; pior em objeto chapado e texto; 3-8 min)")
+ENGINE_HELP = ("motor 3D: auto (padrão híbrido Hunyuan3D-2 + TRELLIS.2 PBR quando instalado; senão Pixal3D em personagem/criatura), "
+               "hunyuan (híbrido PBR / padrão), pixal3d (opcional manual: forma+cor juntas em 3D)")
 DETAIL = {"normal": 256, "medio": 320, "alto": 380}  # octree resolution of the shape model
 # one visual choice sets texture, retro style, weight, faceting and shape detail together
 # (mirrors backend/app/projects.py LOOKS)

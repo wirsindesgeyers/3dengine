@@ -43,28 +43,40 @@ def test_choose_pipeline_routes_hunyuan_to_pbr_when_enabled():
 
     for pid in ("image_to_3d_pbr", "rgba_to_3d_pbr", "text_to_3d_pbr", "ref_to_3d_pbr", "texture_existing_pbr", "reprocess_tex_existing_pbr"):
         assert pid in PIPELINES
-        assert [s.worker for s in PIPELINES[pid].stages][-2:] == ["texture_pbr", "texture_hy3d"]
+        assert [s.worker for s in PIPELINES[pid].stages][-1] == "texture_pbr"
         assert f"{pid}+rig" in PIPELINES and f"{pid}+style" in PIPELINES
 
 
-def test_pbr_stage_builders_pass_mesh_dir_and_transform(tmp_path):
+def test_pbr_stage_builder_inlines_finish_params(tmp_path):
     bg = tmp_path / "rgba.png"
     shape = tmp_path / "mesh.glb"
-    pbr_dir = tmp_path / "04_texture_pbr"
-    pbr_glb = pbr_dir / "model.glb"
+    sheet = tmp_path / "sheet.png"
     hist = {
         "bg_remove": {"path": bg, "data": {}},
         "shape_hy3d": {"path": shape, "data": {}},
         "postprocess": {"path": tmp_path / "post.glb", "data": {"transform": {"translate": [0, 1, 0], "scale": 1.0}}},
     }
-    pbr_stage, fin_stage = PIPELINES["image_to_3d_pbr"].stages[-2:]
-    p1 = pbr_stage.build({"texture_size": 2048, "seed": 7}, tmp_path / "post.glb", hist)
+    pbr_stage = PIPELINES["image_to_3d_pbr"].stages[-1]
+    p1 = pbr_stage.build(
+        {"texture_size": 2048, "seed": 7, "reference_strength": 0.9, "turnaround_path": str(sheet)},
+        tmp_path / "post.glb",
+        hist,
+    )
     assert p1["mesh"] == str(tmp_path / "post.glb") and p1["image"] == str(bg) and p1["seed"] == 7
+    assert p1["finish_inline"] is True
+    assert p1["highpoly"] == str(shape) and p1["transform"] == {"translate": [0, 1, 0], "scale": 1.0}
+    assert p1["reference_strength"] == 0.9
+    assert p1["color_match"] == "oklab" and p1["feather"] is True
+    assert p1["turnaround_path"] == str(sheet)
 
-    p2 = fin_stage.build({"texture_size": 2048, "reference_strength": 0.9}, pbr_glb, hist)
-    assert p2["mesh"] == str(pbr_glb) and p2["pbr_dir"] == str(pbr_dir)
-    assert p2["highpoly"] == str(shape) and p2["transform"] == {"translate": [0, 1, 0], "scale": 1.0}
-    assert p2["reference_strength"] == 0.9
+
+def test_auto_engine_prefers_unified_hybrid_when_pbr_ready():
+    pick = pixal3d.resolve_engine
+    assert pick("auto", available=True, texture=True, preset="character", pbr_available=True) == "hunyuan"
+    assert pick("auto", available=True, texture=True, preset="creature", pbr_available=True) == "hunyuan"
+    assert pick("auto", available=True, texture=True, preset="object", pbr_available=True) == "hunyuan"
+    # Manual override still works
+    assert pick("pixal3d", available=True, texture=True, preset="character", pbr_available=True) == "pixal3d"
 
 
 def test_advice_skips_pbr_textured_models():

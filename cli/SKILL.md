@@ -42,7 +42,7 @@ Estúdio 3D local (GPU do usuário + Blender). Tudo o que você cria aparece ao 
 | `forma` | sem cor (impressão 3D) |
 | `geometrico` | caixas, fliperama, móveis, placas, texto: uma IA de imagem pinta lado a lado (**paga**, e redesenha a base) |
 
-- `engine`: deixe sem passar. Personagem e criatura vão para o **Pixal3D** quando instalado (melhor em rosto, cabelo, lados e costas; a frente é pintada com a própria imagem). Peça `engine="pixal3d"` para veículo e prop volumoso; `engine="hunyuan"` para objeto chapado, embalagem, texto ou plástico transparente, ou quando houver pressa.
+- `engine`: deixe sem passar. `auto` usa o pipeline híbrido único **Hunyuan3D-2 + TRELLIS.2-4B PBR** (malha reta, PBR real em 360°, frente nítida com OKLab + feathering e suporte a `turnaround` gratuito) quando instalado; sem os pesos PBR, usa Pixal3D para personagem/criatura. Peça `engine="pixal3d"` só se precisar explicitamente de geometria 3D modelada atrás (ex.: alça de escudo).
 - **Um modelo = um objeto.** Cena vira várias chamadas. Fios, correntes e bigodes finos saem errados: gere o corpo sólido e faça o resto na engine.
 - Objeto chato (bandeja, livro) sai melhor visto em 3/4 de cima; uma folha ou nota é melhor fazer como plano + textura direto na engine. Objeto pequeno e cheio de detalhe pede 8 a 12 mil triângulos.
 

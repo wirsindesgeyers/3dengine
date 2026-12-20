@@ -73,14 +73,17 @@ Chame `get_status`. Repasse qualquer item em `warnings` (ex.: servidor rodando c
 
 | Defeito encontrado | Ação direta | Guia |
 |---|---|---|
+| QA completo antes de aprovar/exportar | `verify_asset(job_id, target="roblox")` (checa escala, PBR, malha, rig, sockets e `rules` do projeto) | [3dengine-game-pack](skills/3dengine-game-pack/SKILL.md) |
+| Comparar métricas ANTES vs DEPOIS | `diff_models(job_a, job_b)` | [3dengine-workbench](skills/3dengine-workbench/SKILL.md) |
 | Parte inventada ou membro deformado | `regenerate_model(job_id, count=3, rig=False)` → `compare_models` | [3dengine-workbench](skills/3dengine-workbench/SKILL.md) |
 | Pedaços soltos / flutuantes | `clean_model(job_id)` (ou `box` da grade 0..1) | — |
-| Cor/costas/brilho metálico ruim | `turnaround=` / `retexture_model` / `engine="pixal3d"` (exceção) | [3dengine-texture](skills/3dengine-texture/SKILL.md) |
+| Cor/costas/brilho metálico ruim | `turnaround=` / `style_from=` (DNA OKLab grátis) / `retexture_model` / `engine="pixal3d"` (exceção) | [3dengine-texture](skills/3dengine-texture/SKILL.md) |
 | Todas as sementes erram a mesma parte | `edit_model_image(job_id, instruction="...")` (**paga**, inglês) | — |
 | Malha triangulada ruim p/ editar ou rigar | `retopo_model(job_id, target_faces=4000, symmetry=...)` | [3dengine-retopo](skills/3dengine-retopo/SKILL.md) |
 | Junta errada / capa ou cabelo puxado | `inspect_rig` → `rig_model(guidance=..., regions=...)` | [3dengine-rigging](skills/3dengine-rigging/SKILL.md) |
-| Clipe estranho (ombro rasgando, pé escorregando) | `view_model(preset="clip", clip="Walk")` | [3dengine-animation](skills/3dengine-animation/SKILL.md) |
+| Clipe estranho ou criar animação nova | `view_model(preset="clip", clip="Walk")` / `compose_animation(job_id, name, keyframes)` | [3dengine-animation](skills/3dengine-animation/SKILL.md) |
 | Estilo retrô / orçamento de triângulos | `stylize_model` / `reprocess_model` | — |
+| Exportar pacote completo + ícones + manifest | `export_pack(project, output_dir, fmt="roblox", icons=True)` | [3dengine-game-pack](skills/3dengine-game-pack/SKILL.md) |
 
 ## 5. Custo, fila e exportação
 
@@ -96,13 +99,15 @@ No Windows: `3de <comando>` (PowerShell/cmd) ou `3de.cmd <comando>` (Git Bash); 
 
 ```text
 3de status | 3de up
-3de create img.png -p <proj> --kind character --visual jogo [--turnaround sheet.png] --wait
+3de create img.png -p <proj> --kind character --visual jogo [--turnaround sheet.png] [--style-from anchor_id] --wait
 3de create --view front:f.png --view back:b.png -p <proj> --wait
-3de look <id> | 3de view <id> --preset clip --clip Walk --frames 8 --out vista.png
+3de look <id> | 3de verify <id> --target roblox | 3de diff <id_a> <id_b>
+3de view <id> --preset clip --clip Walk --frames 8 --out vista.png
+3de anim-compose <id> --name Salute --recipe receita.json
 3de variation <id> --count 3 --no-rig --wait | 3de compare <id1> <id2>
 3de clean <id> --wait | 3de retopo <id> --faces 4000 [--symmetry] --wait
 3de rig-inspect <id> --out pasta | 3de rig <id> [--guidance j.json] [--no-ai-rig] --wait
 3de stylize <id> psx --wait | 3de reprocess <id> 6000 --wait | 3de retexture <id> --wait
 3de edit <id> "english instruction" --wait   # paga
-3de get <id> --fmt roblox --out <pasta>
+3de get <id> --fmt roblox --out <pasta> | 3de export-pack -p <proj> --fmt roblox --out <pasta> --icons
 ```

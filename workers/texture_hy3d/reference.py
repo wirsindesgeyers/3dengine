@@ -590,8 +590,11 @@ def oklab_to_srgb(lab):
     return _linear_to_srgb(lms @ m2_inv.T).clamp(0.0, 1.0)
 
 
-def match_oklab(pbr_rgb, ref_rgb, overlap_mask, *, bands: int = 3, sigma: float = 0.22):
+def match_oklab(pbr_rgb, ref_rgb, overlap_mask, *, bands: int = 3, sigma: float = 0.22, ref_mask=None):
     """Perceptual OKLab multi-band color transfer from `ref_rgb` onto `pbr_rgb` over `overlap_mask`.
+
+    When transferring palette from a different UV layout (Style DNA), pass `ref_mask` for `ref_rgb`'s
+    own valid pixels so statistics ignore unrelated gutters.
 
     Replaces global RGB mean/std matching so multi-material props (metal + wood + painted labels)
     keep their distinct hues while shadows, midtones, and highlights align smoothly to the photo.
@@ -599,11 +602,12 @@ def match_oklab(pbr_rgb, ref_rgb, overlap_mask, *, bands: int = 3, sigma: float 
     import torch
 
     n_ov = int(overlap_mask.sum())
-    if n_ov < 500:
+    rm = overlap_mask if ref_mask is None else ref_mask
+    if n_ov < 500 or int(rm.sum()) < 500:
         return pbr_rgb, {"space": "oklab", "bands": 0, "skipped": "pouca sobreposição"}
 
     pbr_lab = srgb_to_oklab(pbr_rgb)
-    ref_px = srgb_to_oklab(ref_rgb[overlap_mask])
+    ref_px = srgb_to_oklab(ref_rgb[rm])
     pbr_px = pbr_lab[overlap_mask]
 
     # Global affine baseline in OKLab (gently clamped so noise/glints never blow out saturation)
@@ -619,7 +623,7 @@ def match_oklab(pbr_rgb, ref_rgb, overlap_mask, *, bands: int = 3, sigma: float 
 
     # Smooth luminance-band residual shift for multi-material props (shadows / midtones / highlights)
     used_bands = 0
-    if bands >= 2 and n_ov >= 2000:
+    if bands >= 2 and n_ov >= 2000 and ref_mask is None:
         L_ov = pbr_px[:, 0]
         qs = torch.linspace(0.2, 0.8, bands, device=pbr_rgb.device)
         centers = torch.quantile(L_ov, qs)

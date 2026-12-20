@@ -1054,6 +1054,7 @@ def create_mcp_server(
         target_tris: Annotated[int | None, Field(ge=0, le=200000, description="Default triangle budget (0 = unlimited).")] = None,
         height_m: Annotated[float | None, Field(ge=0.01, le=1000.0, description="Default real-world height in meters.")] = None,
         engine: Annotated[EngineName | None, Field(description="Default 3D engine: auto (unified hybrid Hunyuan3D-2 + TRELLIS.2 PBR when installed, else Pixal3D for characters/creatures) | hunyuan | pixal3d (optional manual override).")] = None,
+        rules: Annotated[list[str] | None, Field(max_length=20, description="Persistent project memory rules inherited by agents (e.g. ['metallic_max=0.25 for organic creatures', 'skip RangeOfMotion on export']).")] = None,
     ) -> dict[str, Any]:
         """Create a new 3dengine project with engine-appropriate defaults."""
         settings: dict[str, Any] = {"target": target}
@@ -1079,6 +1080,8 @@ def create_mcp_server(
             settings["height_m"] = height_m
         if engine is not None:
             settings["engine"] = engine
+        if rules is not None:
+            settings["rules"] = rules
         return await backend.json_req("POST", "/api/projects", json_body={"name": name, "settings": settings})
 
     @mcp.tool(annotations=MUTATE)
@@ -1097,6 +1100,7 @@ def create_mcp_server(
         target_tris: Annotated[int | None, Field(ge=0, le=200000, description="Default triangle budget.")] = None,
         height_m: Annotated[float | None, Field(ge=0.01, le=1000.0, description="Default height in meters.")] = None,
         engine: Annotated[EngineName | None, Field(description="Default 3D engine: auto (unified hybrid Hunyuan3D-2 + TRELLIS.2 PBR when installed) | hunyuan | pixal3d (optional manual override).")] = None,
+        rules: Annotated[list[str] | None, Field(max_length=20, description="Updated list of persistent project memory rules (empty list clears them).")] = None,
     ) -> dict[str, Any]:
         """Update an existing project's name or default creation settings."""
         proj = await _resolve_project(backend, project)
@@ -1128,6 +1132,8 @@ def create_mcp_server(
             settings["height_m"] = height_m
         if engine is not None:
             settings["engine"] = engine
+        if rules is not None:
+            settings["rules"] = rules
         if settings:
             body["settings"] = settings
         if not body:
@@ -1216,6 +1222,8 @@ def create_mcp_server(
         face_closeup: Annotated[bool | None, Field(description="Reinforce front photo projection on the upper head/face region for sharper eyes on characters/creatures.")] = None,
         symmetry_x: Annotated[bool | None, Field(description="Blend soft left/right X-axis texture symmetry over the PBR result.")] = None,
         patch_box: Annotated[list[float] | None, Field(min_length=4, max_length=4, description="Optional normalized [x0, y0, x1, y1] (0..1) region to reproject selectively instead of the whole front view.")] = None,
+        style_from: Annotated[str | None, Field(description="Optional finished anchor job ID whose OKLab color palette & contrast will be matched automatically (Style DNA, free, zero LoRA).")] = None,
+        style_strength: Annotated[float | None, Field(ge=0.0, le=1.0, description="Blend strength (0..1) for `style_from` OKLab Style DNA matching (default 0.75).")] = None,
         remove_bg: Annotated[RemoveBgMode | None, Field(description="Background removal mode: auto | always | never (for cutouts).")] = None,
         seed: Annotated[int | None, Field(ge=0, description="Deterministic random seed for shape/texture generation.")] = None,
         candidates: Annotated[int | None, Field(ge=1, le=8, description="Best-of-N 3D shape seeds to generate and rank by consensus, silhouette IoU, and defect checks (1-8; default 3 in `geometrico`, 1 otherwise).")] = None,
@@ -1387,6 +1395,10 @@ def create_mcp_server(
             fields["symmetry_x"] = symmetry_x
         if patch_box is not None:
             fields["patch_box"] = ",".join(str(x) for x in patch_box)
+        if style_from is not None:
+            fields["style_from"] = style_from
+        if style_strength is not None:
+            fields["style_strength"] = style_strength
         if texture_style is not None:
             fields["texture_style"] = None if texture_style == "none" else texture_style
         if remove_bg is not None:
@@ -1945,6 +1957,70 @@ def create_mcp_server(
             files=[("file", (p.name, data, mime))],
             timeout=240.0,
         )
+
+    @mcp.tool(annotations=RO)
+    async def verify_asset(
+        job_id: Annotated[str, Field(description="Finished job ID to run the one-call technical QA check on.")],
+        target: Annotated[TargetName, Field(description="Target engine polygon budget preset: roblox | godot | unity | unreal | print3d | free.")] = "roblox",
+    ) -> dict[str, Any]:
+        """Run one-call QA across shape/scale, PBR/ORM, topology, rig/foot-contact, and sockets, returning a `pass|warn|fail` verdict, project rules, and exact `suggested_calls`."""
+        return await backend.json_req("GET", f"/api/jobs/{job_id}/verify?target={urllib.parse.quote(target)}")
+
+    @mcp.tool(annotations=RO, structured_output=False)
+    async def diff_models(
+        before_job_id: Annotated[str, Field(description="Baseline finished job ID (BEFORE).")],
+        after_job_id: Annotated[str, Field(description="Candidate finished job ID (AFTER).")],
+    ) -> list[Any]:
+        """Compare two models quantitatively (deltas for tris, VRAM, quads, AO, metallic, fidelity, stretch, foot slide, sockets, clips) AND return a visual side-by-side sheet."""
+        stats = await backend.json_req("GET", f"/api/diff?a={urllib.parse.quote(before_job_id)}&b={urllib.parse.quote(after_job_id)}")
+        ja = await backend.json_req("GET", f"/api/jobs/{before_job_id}")
+        jb = await backend.json_req("GET", f"/api/jobs/{after_job_id}")
+        sheet = await _comparison_sheet(backend, [ja, jb])
+        return [json.dumps(stats, ensure_ascii=False, indent=2), *sheet[1:]]
+
+    @mcp.tool(annotations=CREATE, structured_output=False)
+    async def compose_animation(
+        job_id: Annotated[str, Field(description="Finished rigged job ID to author a custom animation clip onto.")],
+        name: Annotated[str, Field(min_length=1, max_length=60, description="Name of the new custom clip (e.g. 'Throw', 'Salute', 'KnockDoor').")],
+        keyframes: Annotated[list[dict[str, Any]], Field(min_length=1, description="List of pose keyframes: [{'frame': 1, 'bones': {'UpperTorso': {'z': -12}, 'RightUpperArm': {'x': 30}}, 'root_move'?: [x, y, z]}, ...]. World-axis degrees.")],
+        loop: Annotated[bool, Field(description="Whether the composed clip loops cleanly.")] = False,
+        fps: Annotated[int, Field(ge=12, le=60, description="Frames per second (default 30).")] = 30,
+        yaw: Annotated[float, Field(description="Preview strip camera yaw in degrees (default 35).")] = 35.0,
+    ) -> list[Any]:
+        """Compile an agent-authored keyframe choreography recipe onto a rigged character via Blender (Bezier smoothing + foot-contact QA), keeping existing clips/sockets, and return a 6-frame preview strip."""
+        res = await backend.json_req(
+            "POST",
+            f"/api/jobs/{job_id}/compose-animation",
+            json_body={"name": name, "keyframes": keyframes, "loop": loop, "fps": fps, "yaw": yaw},
+            timeout=300.0,
+        )
+        blocks: list[Any] = [json.dumps(res, ensure_ascii=False, indent=2)]
+        strip_url = res.get("strip_url")
+        if strip_url:
+            try:
+                raw, _ = await backend.bytes_req(strip_url)
+                blocks += [f"Preview strip for '{res.get('clip')}' (6 frames)", Image(data=_to_png_bytes(raw, max_side=2048), format="png")]
+            except ToolError:
+                pass
+        return blocks
+
+    @mcp.tool(annotations=MUTATE)
+    async def export_pack(
+        project: Annotated[str | None, Field(description="Project ID or unique partial name to export (defaults to most recent project).")] = None,
+        output_dir: Annotated[str | None, Field(description="Optional destination directory path (defaults to storage/packs/<project>_<fmt>).")] = None,
+        fmt: Annotated[ExportFormatName, Field(description="Export format for all assets in the pack (default: project's export format).")] = "glb",
+        target: Annotated[TargetName, Field(description="Target engine preset used for the manifest audit summary.")] = "roblox",
+        with_icons: Annotated[bool, Field(description="Render transparent RGBA inventory icons under icons/*.png (default True).")] = True,
+        clips: Annotated[list[str] | None, Field(description="Optional list of animation clips to keep across rigged assets.")] = None,
+    ) -> dict[str, Any]:
+        """Export every finished model of a project into one engine-ready folder with `manifest.json`, audit summary, and optional RGBA inventory icons."""
+        proj = await _resolve_project(backend, project)
+        body: dict[str, Any] = {"fmt": fmt, "target": target, "with_icons": with_icons}
+        if output_dir:
+            body["out_dir"] = output_dir
+        if clips:
+            body["clips"] = clips
+        return await backend.json_req("POST", f"/api/projects/{proj['id']}/export-pack", json_body=body, timeout=600.0)
 
     @mcp.tool(annotations=MUTATE)
     async def rename_model(

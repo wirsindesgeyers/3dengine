@@ -462,6 +462,27 @@ def run_finish_inline(
             del render
         timings["front_s"] = round(time.perf_counter() - t, 2)
 
+    # Optional Style DNA transfer (OKLab 3-band palette + contrast match from an approved anchor asset).
+    style_ref_albedo = p.get("style_ref_albedo")
+    if style_ref_albedo and Path(style_ref_albedo).is_file():
+        try:
+            with Image.open(style_ref_albedo) as sim:
+                s_np = np.asarray(sim.convert("RGB").resize((tex_size, tex_size), Image.BILINEAR), np.float32) / 255.0
+            s_t = torch.from_numpy(s_np).to(tex_t.device)
+            cov_mask = torch.from_numpy(covered).to(tex_t.device)
+            ref_valid = (s_t.max(dim=-1).values > 0.02)
+            if not ref_valid.any():
+                ref_valid = torch.ones_like(cov_mask)
+            if cov_mask.any():
+                matched, dna_stats = match_oklab(
+                    tex_t, s_t, cov_mask, bands=int(p.get("color_bands", 3)), ref_mask=ref_valid
+                )
+                strength_dna = max(0.0, min(1.0, float(p.get("style_strength", 0.75))))
+                tex_t = (tex_t * (1.0 - strength_dna) + matched * strength_dna).clamp(0.0, 1.0)
+                ref_stats["style_dna"] = {**dna_stats, "strength": strength_dna, "anchor": str(Path(style_ref_albedo).name)}
+        except Exception as e:  # noqa: BLE001 — optional style DNA
+            ctx.log(f"style_dna failed: {e}", "warning")
+
     albedo = (tex_t.clamp(0, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
     albedo = extend_charts(albedo, covered)
     albedo_img = Image.fromarray(albedo)

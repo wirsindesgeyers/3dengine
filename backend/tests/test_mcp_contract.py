@@ -37,6 +37,7 @@ MCP_COVERED_ROUTES: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/projects/{pid}"): ("get_project",),
     ("GET", "/api/projects/{pid}/audit"): ("audit_pack",),
     ("POST", "/api/projects/{pid}/batch"): ("create_batch",),
+    ("POST", "/api/projects/{pid}/export-pack"): ("export_pack",),
     ("POST", "/api/projects"): ("create_project",),
     ("PATCH", "/api/projects/{pid}"): ("update_project",),
     ("DELETE", "/api/projects/{pid}"): ("delete_project",),
@@ -57,6 +58,9 @@ MCP_COVERED_ROUTES: dict[tuple[str, str], tuple[str, ...]] = {
         "regenerate_model",
     ),
     ("GET", "/api/jobs/{job_id}/render"): ("inspect_model", "create_model", "wait_job"),
+    ("GET", "/api/jobs/{job_id}/verify"): ("verify_asset",),
+    ("GET", "/api/diff"): ("diff_models",),
+    ("POST", "/api/jobs/{job_id}/compose-animation"): ("compose_animation",),
     ("GET", "/api/jobs/{job_id}/icon"): ("render_icon",),
     ("POST", "/api/jobs/{job_id}/retarget"): ("import_animation",),
     ("POST", "/api/jobs/{job_id}/view"): ("view_model",),
@@ -147,6 +151,8 @@ CREATE_JOB_PARAM_TO_MCP: dict[str, str] = {
     "face_closeup": "face_closeup",
     "symmetry_x": "symmetry_x",
     "patch_box": "patch_box",
+    "style_from": "style_from",
+    "style_strength": "style_strength",
 }
 
 EXCLUDED_CREATE_JOB_PARAMS: dict[str, str] = {

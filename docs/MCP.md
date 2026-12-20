@@ -58,7 +58,7 @@ Para agentes que carregam skills (Claude Code), `3de install-skill` instala a me
 
 Depois de atualizar o código, reinicie o servidor e abra uma conversa nova no cliente: os dois só carregam o código ao iniciar. O `get_status` avisa quando o servidor no ar é mais antigo que o disco.
 
-## Ferramentas expostas (31)
+## Ferramentas expostas (35)
 
 ### Sistema, armazenamento e projetos
 - `get_status` — traz `warnings` (por exemplo, servidor rodando código antigo ou pesos `pbr` faltando) e verifica servidor, GPU/VRAM, LLM, Visão, gerador de imagem, provedores com chave salva, Blender, pacote de modelos, prontidão do PBR híbrido (`pbr.available`, `pbr.backend`), se o Pixal3D (override manual opcional) está instalado (`pixal3d.available`) e fila.
@@ -71,7 +71,7 @@ Depois de atualizar o código, reinicie o servidor e abra uma conversa nova no c
 
 ### Referências e criação
 - `fetch_reference_image` — baixa uma imagem da web, valida o formato e já devolve a imagem inline para conferência.
-- `create_model` — cria um modelo 3D (`image`: a imagem do usuário usada como é, sem redesenho e de graça, mesmo em projeto `geometrico`; referências + prompt, que redesenha com a IA de imagem paga; multivista do usuário com `views=[...]` / `{front, right, back, left, top}` sem chamadas de IA de imagem usando `2mini` × `2mv` + projeção direta por face; `turnaround` com folha de 4 vistas gratuita projetada sobre o volume PBR híbrido sem forçar modo `geometrico`; `visual="geometrico"` hard-surface com `sheet_paint=True` por padrão e `candidates=3` para seleção best-of-N, imagem/malha direta ou só texto). Aceita também `texture_size`, `metallic_max` (teto opcional `0..1` no canal metálico PBR, útil para criaturas orgânicas escuras/úmidas), `face_closeup`, `symmetry_x`, `patch_box`, `remove_bg`, `seed`, `candidates` (1..8), `silhouette_refine` (ajusta o contorno da malha à silhueta da imagem, padrão `True`), `engine` (`auto` = híbrido único Hunyuan3D-2 + TRELLIS.2 PBR quando instalado | `hunyuan` | `pixal3d` opcional manual), `pose` (`auto` | `tpose` | `apose` | `keep`) e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
+- `create_model` — cria um modelo 3D (`image`: a imagem do usuário usada como é, sem redesenho e de graça, mesmo em projeto `geometrico`; referências + prompt, que redesenha com a IA de imagem paga; multivista do usuário com `views=[...]` / `{front, right, back, left, top}` sem chamadas de IA de imagem usando `2mini` × `2mv` + projeção direta por face; `turnaround` com folha de 4 vistas gratuita projetada sobre o volume PBR híbrido sem forçar modo `geometrico`; `visual="geometrico"` hard-surface com `sheet_paint=True` por padrão e `candidates=3` para seleção best-of-N, imagem/malha direta ou só texto). Aceita também `texture_size`, `metallic_max` (teto opcional `0..1` no canal metálico PBR, útil para criaturas orgânicas escuras/úmidas), `face_closeup`, `symmetry_x`, `patch_box`, `style_from` / `style_strength` (Style DNA em OKLab a partir de um asset-âncora), `remove_bg`, `seed`, `candidates` (1..8), `silhouette_refine` (ajusta o contorno da malha à silhueta da imagem, padrão `True`), `engine` (`auto` = híbrido único Hunyuan3D-2 + TRELLIS.2 PBR quando instalado | `hunyuan` | `pixal3d` opcional manual), `pose` (`auto` | `tpose` | `apose` | `keep`) e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
 
 ### Acompanhamento e inspeção visual
 - `list_models` — lista os modelos/jobs recentes com estado, métricas e próximos passos.
@@ -97,6 +97,10 @@ Os renders de modelos com textura são feitos sem sombreado, para a cor vista se
 
 ### Exportação e ciclo de vida
 - `export_model` — exporta em `glb`, `roblox` (studs + R15), `godot` (`SkeletonProfileHumanoid`), `fbx_lod` (Unity Humanoid + LODs), `unreal` (UE Mannequin + LODs + `UCX_`), `fbx`, `obj`, `gltf`, `stl`, `ply` ou `usdz`, com filtro opcional `clips=[...]` para levar só as animações necessárias (e preservando os sockets `HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`!).
+- `verify_asset` — QA técnico completo em 1 chamada (`pass | warn | fail`, nota `0–100`, 5 eixos, `project_rules` e `suggested_calls` exatos).
+- `diff_models` — compara dois modelos com deltas exatos (`tris`, `quad_pct`, `vram_est_mb`, `ao_mean`, `metallic_mean`, `stretch_max`, `foot_slide_h`, `sockets`, `clips`) + folha visual lado a lado.
+- `compose_animation` — compila uma receita JSON de keyframes escrita pelo próprio agente em uma nova `NLA_TRACK` no Blender (Bezier suave + `foot_contact`), mantendo clips e sockets existentes e devolvendo um strip de 6 frames.
+- `export_pack` — exporta todos os modelos prontos de um projeto em uma pasta pronta para engine com `manifest.json`, resumo de auditoria e ícones 2D RGBA (`icons/*.png`).
 - `audit_pack` — audita um projeto inteiro para o target escolhido (`roblox`, `godot`, `unity`, `unreal`, `print3d`, `free`), devolvendo `score`/`grade`, triângulos totais, VRAM estimada de texturas, cobertura PBR/retopo, sockets, `foot_contact`, escala/base canônica e alertas acionáveis.
 - `create_batch` — enfileira até 30 assets texto→3D consistentes compartilhando `visual`, `style`, `target_tris`, `height_m` e `metallic_max` (IA de imagem paga por item; prioridade `batch`).
 - `render_icon` — renderiza um ícone 2D RGBA transparente do modelo pronto via Blender (devolve inline e opcionalmente salva em `output_path`), ideal para inventário/UI de jogos.

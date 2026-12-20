@@ -703,14 +703,18 @@ def cmd_create(args) -> int:
         fields["candidates"] = args.candidates
     if args.silhouette_refine is not None:
         fields["silhouette_refine"] = args.silhouette_refine
-    if args.metallic_max is not None:
+    if getattr(args, "metallic_max", None) is not None:
         fields["metallic_max"] = args.metallic_max
-    if args.face_closeup is not None:
+    if getattr(args, "face_closeup", None) is not None:
         fields["face_closeup"] = args.face_closeup
-    if args.symmetry_x is not None:
+    if getattr(args, "symmetry_x", None) is not None:
         fields["symmetry_x"] = args.symmetry_x
-    if args.patch_box:
+    if getattr(args, "patch_box", None):
         fields["patch_box"] = args.patch_box
+    if getattr(args, "style_from", None):
+        fields["style_from"] = args.style_from
+    if getattr(args, "style_strength", None) is not None:
+        fields["style_strength"] = args.style_strength
     if getattr(args, "pose", None):
         fields["pose"] = args.pose
         if args.pose in ("tpose", "apose") and direct:
@@ -823,6 +827,58 @@ def cmd_get(args) -> int:
         url += "?clips=" + urllib.parse.quote(",".join(c.strip() for c in args.clips.split(",") if c.strip()))
     f = download(url, dest)
     out(args, {"path": str(f)}, f"salvo: {f}")
+    return 0
+
+
+def cmd_verify(args) -> int:
+    r = api("GET", f"/api/jobs/{args.job}/verify?target={urllib.parse.quote(args.target)}")
+    lines = [f"verify {r['job_id']} ({r['target']}): {r['verdict'].upper()} · nota {r['score']}/100"]
+    for k, ax in r["axes"].items():
+        if ax["status"] != "skip":
+            lines.append(f"  {k:<12} {ax['status'].upper():<4} {'; '.join(ax.get('notes') or [])}")
+    for c in r["suggested_calls"]:
+        lines.append(f"  -> {c['tool']}({c['args']}): {c['why']}")
+    out(args, r, "\n".join(lines))
+    return 0
+
+
+def cmd_diff(args) -> int:
+    r = api("GET", f"/api/diff?a={urllib.parse.quote(args.before)}&b={urllib.parse.quote(args.after)}")
+    lines = [f"diff {args.before} -> {args.after}"]
+    for s in r["improved"]:
+        lines.append(f"  + {s}")
+    for s in r["regressed"]:
+        lines.append(f"  - {s}")
+    out(args, r, "\n".join(lines))
+    return 0
+
+
+def cmd_anim_compose(args) -> int:
+    src = Path(args.file).expanduser().resolve()
+    if not src.is_file():
+        raise CliError(f"arquivo não encontrado: {src}")
+    recipe = json.loads(src.read_text(encoding="utf-8"))
+    body = {
+        "name": args.name or recipe.get("name") or src.stem,
+        "keyframes": recipe["keyframes"] if isinstance(recipe, dict) else recipe,
+        "loop": args.loop or (recipe.get("loop", False) if isinstance(recipe, dict) else False),
+        "fps": int(recipe.get("fps", 30)) if isinstance(recipe, dict) else 30,
+    }
+    r = api("POST", f"/api/jobs/{args.job}/compose-animation", body, timeout=300)
+    out(args, r, f"compose ok: clip={r['clip']} ({r['frames']} frames) -> {r['model_url']}"
+        + (f" | strip: {r['strip_url']}" if r.get("strip_url") else ""))
+    return 0
+
+
+def cmd_export_pack(args) -> int:
+    pid = project_of(args.project)["id"]
+    body: dict = {"fmt": args.fmt, "target": args.target, "with_icons": not args.no_icons}
+    if args.out:
+        body["out_dir"] = str(Path(args.out).expanduser().resolve())
+    if args.clips:
+        body["clips"] = [c.strip() for c in args.clips.split(",") if c.strip()]
+    r = api("POST", f"/api/projects/{pid}/export-pack", body, timeout=600)
+    out(args, r, f"pack exportado: {r['asset_count']} asset(s) -> {r['path']} (manifest: {r['manifest']})")
     return 0
 
 
@@ -1243,6 +1299,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8; padrão 3 no geometrico, 1 nos outros)")
     p.add_argument("--metallic-max", type=float, help="teto opcional para o canal metálico PBR (0..1, ex.: 0.25 para criaturas orgânicas escuras/úmidas)")
     p.add_argument("--patch-box", help="reprojeção localizada x0,y0,x1,y1 (0..1) na foto frontal")
+    p.add_argument("--style-from", help="ID de um modelo âncora para casar paleta/contraste OKLab (Style DNA grátis)")
+    p.add_argument("--style-strength", type=float, help="força do blend de Style DNA (0..1, padrão 0.75)")
     tristate(p, "face-closeup", "reforça projeção frontal no rosto/cabeça (personagens/criaturas)")
     tristate(p, "symmetry-x", "aplica simetria suave esquerda/direita na textura PBR")
     tristate(p, "ai-rig", "camada de IA de visão no rigging (padrão: ligada quando configurada)")
@@ -1304,6 +1362,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job")
     p.add_argument("file")
     p.add_argument("--name", help="nome do novo clip")
+
+    p = add("verify", cmd_verify, "QA técnico completo em 1 chamada com verdict e ações sugeridas")
+    p.add_argument("job")
+    p.add_argument("--target", choices=TARGETS, default="roblox")
+
+    p = add("diff", cmd_diff, "compara deltas numéricos (antes vs depois) entre dois modelos")
+    p.add_argument("before")
+    p.add_argument("after")
+
+    p = add("anim-compose", cmd_anim_compose, "compila receita JSON de keyframes em uma nova animação no Blender")
+    p.add_argument("job")
+    p.add_argument("file", help="arquivo JSON com keyframes")
+    p.add_argument("--name", help="nome do clip")
+    p.add_argument("--loop", action="store_true")
+
+    p = add("export-pack", cmd_export_pack, "exporta projeto inteiro com manifest.json e ícones RGBA")
+    p.add_argument("-p", "--project", help="id ou nome do projeto (padrão: o mais recente)")
+    p.add_argument("--fmt", choices=FORMATS, default="glb")
+    p.add_argument("--target", choices=TARGETS, default="roblox")
+    p.add_argument("--clips", help="filtro CSV de clips")
+    p.add_argument("--out", help="pasta de destino")
+    p.add_argument("--no-icons", action="store_true")
 
     p = add("fetch", cmd_fetch, "baixa uma imagem da web (referência/inspiração)")
     p.add_argument("url")

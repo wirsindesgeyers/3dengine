@@ -177,6 +177,12 @@ def _tex_pbr(p: dict, prev: Path, hist: dict) -> dict:
         out["symmetry_x"] = bool(p["symmetry_x"])
     if p.get("patch_box") is not None:
         out["patch_box"] = p["patch_box"]
+    if p.get("style_ref_albedo"):
+        out["style_ref_albedo"] = str(p["style_ref_albedo"])
+    if p.get("style_ref_mr"):
+        out["style_ref_mr"] = str(p["style_ref_mr"])
+    if p.get("style_strength") is not None:
+        out["style_strength"] = float(p["style_strength"])
     return out
 
 
@@ -212,6 +218,12 @@ def _tex_pbr_finish(p: dict, prev: Path, hist: dict) -> dict:
         out["symmetry_x"] = bool(p["symmetry_x"])
     if p.get("patch_box") is not None:
         out["patch_box"] = p["patch_box"]
+    if p.get("style_ref_albedo"):
+        out["style_ref_albedo"] = str(p["style_ref_albedo"])
+    if p.get("style_ref_mr"):
+        out["style_ref_mr"] = str(p["style_ref_mr"])
+    if p.get("style_strength") is not None:
+        out["style_strength"] = float(p["style_strength"])
     return out
 
 

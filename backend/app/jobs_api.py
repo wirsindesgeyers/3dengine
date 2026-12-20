@@ -16,8 +16,8 @@ from pathlib import Path
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from . import chat as chatmod
-from . import pack_audit, rig_report, view_spec
+from . import asset_verify, chat as chatmod
+from . import model_diff, pack_audit, rig_report, view_spec
 from . import projects as projectsmod
 from . import settings as settingsmod
 from .config import IMAGE_EXTS, MAX_UPLOAD_MB, MESH_EXTS, WORKERS_DIR
@@ -479,6 +479,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         face_closeup: bool | None = Form(None),
         symmetry_x: bool | None = Form(None),
         patch_box: str | None = Form(None),
+        style_from: str | None = Form(None),
+        style_strength: float | None = Form(None),
     ) -> dict:
         """guide=true: `file` (and up to 3 more `refs`) are reference pictures; the image AI draws
         a clean front view from them and `prompt`, and that picture becomes the 3D model.
@@ -580,6 +582,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             raise HTTPException(422, "reference_strength deve estar entre 0 e 1")
         if metallic_max is not None and not (0 <= metallic_max <= 1):
             raise HTTPException(422, "metallic_max deve estar entre 0 e 1")
+        if style_strength is not None and not (0 <= style_strength <= 1):
+            raise HTTPException(422, "style_strength deve estar entre 0 e 1")
         if reference_colors not in (None, "", "original", "delit"):
             raise HTTPException(422, "reference_colors deve ser original ou delit")
         box = parse_box(focus_box)
@@ -671,6 +675,22 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             params["symmetry_x"] = bool(symmetry_x)
         if p_box:
             params["patch_box"] = p_box
+        if style_from and style_from.strip():
+            anchor = h.store.get(style_from.strip())
+            if anchor is None or anchor.get("status") != "done":
+                raise HTTPException(422, "style_from precisa ser o ID de um modelo pronto")
+            anchor_map = ((anchor.get("result") or {}).get("maps") or {}).get("baseColor")
+            anchor_file = file_of(anchor_map) if anchor_map else None
+            if anchor_file is None:
+                raise HTTPException(422, "o modelo em style_from não tem textura albedo (baseColor)")
+            params["style_ref_albedo"] = str(anchor_file)
+            anchor_mr = ((anchor.get("result") or {}).get("maps") or {}).get("metallicRoughness")
+            anchor_mr_file = file_of(anchor_mr) if anchor_mr else None
+            if anchor_mr_file is not None:
+                params["style_ref_mr"] = str(anchor_mr_file)
+            params["style_from_job"] = anchor["id"]
+            if style_strength is not None:
+                params["style_strength"] = float(style_strength)
         if prompt:
             params.update(prompt=prompt[:2000], style=(style or "").strip()[:300] or None)
         turnaround_path: str | None = None
@@ -1356,6 +1376,192 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             "model_url": f"/files/{job_id}/retarget/{clip_name}.glb",
             "bytes": out_glb.stat().st_size,
         }
+
+    @app.get("/api/diff")
+    def diff_models_route(a: str, b: str) -> dict:
+        """Quantitative BEFORE vs AFTER comparison between two finished models."""
+        ja = get_done(a)
+        jb = get_done(b)
+        return model_diff.diff_jobs(ja, jb)
+
+    @app.get("/api/jobs/{job_id}/verify")
+    def verify_job_route(job_id: str, target: str = "roblox") -> dict:
+        """One-call deterministic QA across shape/scale, PBR/ORM, topology, rig/feet, and sockets."""
+        src = get_done(job_id)
+        proj = h.store.get_project(src.get("project_id")) if src.get("project_id") else None
+        rules = ((proj or {}).get("settings") or {}).get("rules") or []
+        return asset_verify.verify_job(src, target=target, project_rules=rules)
+
+    @app.post("/api/jobs/{job_id}/compose-animation")
+    def compose_animation_route(job_id: str, body: dict = Body(...)) -> dict:
+        """Compile an agent-authored keyframe choreography recipe onto a rigged model and render a preview strip."""
+        src = get_done(job_id)
+        model = file_of((src.get("result") or {}).get("model_url"))
+        if model is None:
+            raise HTTPException(410, "o modelo não está mais no disco")
+        if not ((src.get("result") or {}).get("metrics") or {}).get("joints"):
+            raise HTTPException(409, "este modelo não tem esqueleto: faça o rig antes")
+        kfs = body.get("keyframes")
+        if not isinstance(kfs, list) or not kfs:
+            raise HTTPException(422, "envie uma lista não vazia em `keyframes`")
+        clip_name = slug(str(body.get("name") or "custom_clip")) or "custom_clip"
+        cdir = q.job_dir(job_id) / "composed"
+        cdir.mkdir(parents=True, exist_ok=True)
+        recipe_path = cdir / f"{clip_name}.recipe.json"
+        out_glb = cdir / f"{clip_name}.glb"
+        recipe = {
+            "name": str(body.get("name") or clip_name),
+            "loop": bool(body.get("loop", False)),
+            "fps": int(body.get("fps") or 30),
+            "keyframes": kfs,
+        }
+        recipe_path.write_text(json.dumps(recipe, ensure_ascii=False, indent=2), encoding="utf-8")
+        blender = settingsmod.find_blender(settingsmod.load(h.storage_dir).get("blender_path") or None)
+        if not blender:
+            raise HTTPException(503, "compor animação precisa do Blender (instale ou informe o caminho em Ajustes)")
+        script = WORKERS_DIR / "rig_blender" / "compose.py"
+        from _sdk.blender import run_blender
+
+        with _export_lock:
+            r = run_blender(blender, script, model, recipe_path, out_glb, timeout=240)
+        line = next((ln for ln in (r.stdout or "").splitlines() if ln.startswith("COMPOSE_OK ")), None)
+        if not line or not out_glb.is_file():
+            err = next((ln for ln in reversed((r.stdout or "").splitlines()) if "COMPOSE_ERR" in ln or "Error" in ln), "")
+            raise HTTPException(422 if "COMPOSE_ERR" in err else 500, err[:300] or "falha ao compor animação")
+        info = json.loads(line[len("COMPOSE_OK ") :])
+        strip_url: str | None = None
+        # Render a 6-frame preview strip directly from the newly composed GLB
+        try:
+            view_script = WORKERS_DIR / "render_blender" / "view.py"
+            frames_total = max(2, int(info.get("frames") or 2))
+            f0 = int(sorted(kfs, key=lambda x: int(x["frame"]))[0]["frame"])
+            f_idxs = [f0 + round(i * (frames_total - 1) / 5) for i in range(6)]
+            spec_path = cdir / f"{clip_name}.view.json"
+            spec_path.write_text(
+                json.dumps({
+                    "tile": 256,
+                    "views": [
+                        {"clip": info["clip"], "frame": fi, "yaw": float(body.get("yaw", 35.0)), "elev": 10.0, "shading": "textured"}
+                        for fi in f_idxs
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            prefix = cdir / f"{clip_name}_frame"
+            with _export_lock:
+                rv = run_blender(blender, view_script, out_glb, prefix, spec_path, timeout=180)
+            if "VIEW_OK" in (rv.stdout or ""):
+                from PIL import Image as PILImage
+
+                tiles = [PILImage.open(cdir / f"{clip_name}_frame.{i}.png").convert("RGB") for i in range(6)
+                         if (cdir / f"{clip_name}_frame.{i}.png").is_file()]
+                if tiles:
+                    strip = PILImage.new("RGB", (sum(t.width for t in tiles), max(t.height for t in tiles)))
+                    x = 0
+                    for t in tiles:
+                        strip.paste(t, (x, 0))
+                        x += t.width
+                    strip_path = cdir / f"{clip_name}_strip.png"
+                    strip.save(strip_path, "PNG")
+                    strip_url = f"/files/{job_id}/composed/{clip_name}_strip.png"
+        except Exception:  # noqa: BLE001 — optional preview strip
+            strip_url = None
+        return {
+            **info,
+            "job_id": job_id,
+            "model_url": f"/files/{job_id}/composed/{clip_name}.glb",
+            "strip_url": strip_url,
+            "bytes": out_glb.stat().st_size,
+        }
+
+    @app.post("/api/projects/{pid}/export-pack")
+    def export_pack_route(pid: str, body: dict = Body(...)) -> dict:
+        """Export every finished model of a project into one ready-to-import folder with `manifest.json` and optional RGBA icons."""
+        proj = h.store.get_project(pid)
+        if proj is None:
+            raise HTTPException(404, "projeto não encontrado")
+        fmt = str(body.get("fmt") or (proj.get("settings") or {}).get("export") or "glb")
+        if fmt not in EXPORT_FORMATS:
+            raise HTTPException(422, f"formato deve ser um de {', '.join(EXPORT_FORMATS)}")
+        target = str(body.get("target") or (proj.get("settings") or {}).get("target") or "roblox")
+        with_icons = bool(body.get("with_icons", True))
+        clips_list = [str(c).strip() for c in (body.get("clips") or []) if str(c).strip()]
+        clips_csv = ",".join(dict.fromkeys(clips_list))
+        jobs = [j for j in h.store.list(500, pid) if j.get("status") == "done"]
+        if not jobs:
+            raise HTTPException(422, "este projeto não tem modelos prontos para exportar")
+
+        out_dir_raw = str(body.get("out_dir") or "").strip()
+        dest = Path(out_dir_raw).expanduser().resolve() if out_dir_raw else (h.storage_dir / "packs" / f"{slug(proj['name'])}_{fmt}")
+        dest.mkdir(parents=True, exist_ok=True)
+        icons_dir = dest / "icons"
+        if with_icons:
+            icons_dir.mkdir(parents=True, exist_ok=True)
+
+        ext, _ = EXPORT_FORMATS[fmt]
+        entries: list[dict] = []
+        used_names: set[str] = set()
+        for j in jobs:
+            model = file_of((j.get("result") or {}).get("model_url"))
+            if model is None:
+                continue
+            base = slug(j.get("title") or j["id"]) or j["id"]
+            name = base
+            k = 2
+            while name in used_names:
+                name = f"{base}_{k}"
+                k += 1
+            used_names.add(name)
+            asset_file = dest / f"{name}{ext}"
+            if fmt == "glb" and not clips_csv:
+                shutil.copy2(model, asset_file)
+            else:
+                res_f = export(j["id"], fmt, clips=clips_csv)
+                shutil.copy2(res_f.path, asset_file)
+            icon_rel = None
+            if with_icons:
+                try:
+                    ic = model_icon(j["id"], size=int(body.get("icon_size") or 256))
+                    ic_dest = icons_dir / f"{name}.png"
+                    shutil.copy2(ic.path, ic_dest)
+                    icon_rel = f"icons/{name}.png"
+                except HTTPException:
+                    icon_rel = None
+            m = (j.get("result") or {}).get("metrics") or {}
+            clips_meta = [
+                {"name": c.get("name"), "loop": c.get("loop"), "duration_s": round(float(c.get("frames") or 0) / 30.0, 2)}
+                for c in (m.get("clips") or [])
+                if not clips_list or c.get("name") in clips_list
+            ]
+            entries.append({
+                "id": j["id"],
+                "title": j.get("title") or name,
+                "file": asset_file.name,
+                "bytes": asset_file.stat().st_size,
+                "icon": icon_rel,
+                "tris": m.get("tris"),
+                "quad_pct": m.get("quad_pct"),
+                "dimensions_m": m.get("dimensions_m"),
+                "rig_type": m.get("rig_type"),
+                "sockets": m.get("sockets") or [],
+                "clips": clips_meta,
+                "ao_mean": m.get("ao_mean"),
+                "metallic_mean": m.get("metallic_mean"),
+            })
+
+        audit = pack_audit.audit_jobs(jobs, target=target)
+        manifest = {
+            "project_id": pid,
+            "project_name": proj["name"],
+            "format": fmt,
+            "target": target,
+            "rules": (proj.get("settings") or {}).get("rules") or [],
+            "audit_summary": {k: audit[k] for k in ("score", "grade", "total_tris", "estimated_tex_vram_mb", "pbr_ready_pct")},
+            "assets": entries,
+        }
+        manifest_path = dest / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"path": str(dest), "manifest": str(manifest_path), "asset_count": len(entries), "audit": manifest["audit_summary"]}
 
     @app.get("/api/jobs/{job_id}/export/{fmt}")
     def export(job_id: str, fmt: str, clips: str = "") -> FileResponse:

@@ -33,6 +33,7 @@ class ModelEntry:
     size_gb: float  # download size, for display before asking Hugging Face
     license: str
     role: str  # what it does, in plain words
+    strip_prefix: str = ""  # optional repo subfolder stripped when saving locally (e.g. "ckpts/")
 
 
 HUNYUAN_LICENSE = "Tencent Hunyuan Community License (não vale na UE, Reino Unido e Coreia do Sul)"
@@ -102,6 +103,7 @@ MODELS: dict[str, ModelEntry] = {
             "trellis2_shape_enc",
             ("shape_enc_next_dc_f16c32_fp16.safetensors",),
             0.68, "MIT", "Codifica a malha 3D para a textura PBR híbrida",
+            strip_prefix="ckpts/",
         ),
         ModelEntry(
             "trellis2_tex", "TRELLIS.2-4B textura PBR", "microsoft/TRELLIS.2-4B",
@@ -109,6 +111,7 @@ MODELS: dict[str, ModelEntry] = {
             "trellis2_tex",
             ("slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors", "tex_dec_next_dc_f16c32_fp16.safetensors"),
             3.53, "MIT", "Gera cor, metal e rugosidade em 360° (INT8 ~1,4 GB VRAM)",
+            strip_prefix="ckpts/",
         ),
     )
 }

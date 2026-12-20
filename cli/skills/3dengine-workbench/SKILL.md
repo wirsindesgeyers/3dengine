@@ -1,47 +1,53 @@
 ---
 name: 3dengine-workbench
-description: Como o agente enxerga e testa um modelo 3D no 3dengine sem abrir o app - câmera livre, quadros de animação, pose de ossos, argila, mapa de pesos e esqueleto por dentro (`view_model`, `inspect_model`, `inspect_rig`, `compare_models`). Use antes de entregar qualquer modelo, ao investigar um defeito (textura, forma, rig) ou ao comparar versões e motores.
+description: Como o agente enxerga e testa um modelo 3D no 3dengine sem abrir o app — câmera livre (`view_model`), `inspect_model`, `inspect_rig`, `compare_models`, argila (`clay`), mapa de pesos e diagnóstico de ORM/PBR/retopo. Use antes de entregar qualquer modelo ou ao investigar defeitos.
 ---
 
-# O ateliê do agente
+# O ateliê do agente (`view_model` & QA)
 
-O agente trabalha **dentro** da plataforma: gera, olha, corrige, olha de novo. Nenhum passo exige o usuário abrir o app (ele vê tudo ao vivo na biblioteca, se quiser).
+**Navegação:** ← Hub: [3dengine](../../SKILL.md) | [texture](../3dengine-texture/SKILL.md) | [retopo](../3dengine-retopo/SKILL.md) | [rigging](../3dengine-rigging/SKILL.md) | [animation](../3dengine-animation/SKILL.md)
+*(MCP: `3dengine://skill/3dengine` · `3dengine-texture` · `3dengine-retopo` · `3dengine-rigging` · `3dengine-animation`)*
 
-## Ferramentas de olhar (todas grátis, só leitura)
+O agente trabalha **dentro** da plataforma: gera, olha, corrige e olha de novo. Nenhum passo exige abrir a interface web.
+
+## 1. Ferramentas de olhar (todas grátis, só leitura)
 
 | Ferramenta | O que mostra |
 |---|---|
-| `inspect_model(job_id)` | 4 vistas fixas, close do rosto, imagem base, mapa do corpo e poses de teste, mais métricas |
-| `view_model(job_id, ...)` | **a câmera livre**: qualquer ângulo, quadro de animação, pose de ossos, sombreados |
-| `inspect_rig(job_id)` | o esqueleto sobre o modelo com grade 0..1 + achados automáticos |
-| `compare_models(job_ids)` | uma linha de vistas por modelo (versões, sementes, motores) |
+| `inspect_model(job_id)` | 4 vistas fixas, close do rosto (personagem/criatura), imagem base, mapa do corpo, poses e métricas (`pbr`, `retopo`, `rig_findings`) |
+| `view_model(job_id, ...)` | **Câmera livre**: qualquer ângulo, quadro de animação, pose de ossos e sombreados (Blender, 5–20 s, com cache) |
+| `inspect_rig(job_id)` | Esqueleto sobre o modelo com grade `0..1` + achados automáticos |
+| `compare_models(job_ids)` | Uma linha de 4 vistas por modelo (sementes, versões, motores) |
 
-`view_model` (Blender, 5–20 s, com cache) — argumentos:
-- `preset`: `turntable` (padrão, 4 ângulos), `turntable8`, `front_back`, `clip`, `weights`; ou `views=[...]` com até 16 câmeras.
-- câmera: `yaw` (0 frente, 90 lado direito do modelo, 180 costas), `elev`, `zoom`, `box=[u0,v0,u1,v1]` (recorte 0..1 da caixa do modelo: `u` da direita para a esquerda do personagem, `v` de cima para baixo).
-- tempo: `clip` + `frame` (número do quadro da animação) ou `preset="clip"` com `frames` quadros de um ciclo.
-- pose: `pose={"LeftUpperArm":[0,0,80]}` (graus por osso, somados à animação).
-- `shading`: `textured` (cor da textura, sem luz), `clay` (argila: forma pura), `weights` + `bone` (mapa de calor dos pesos, azul 0 → vermelho 1), `skeleton` (ossos dentro de um corpo fantasma).
-- A resposta lista `bones` (nome, pai, posição 0..1) e `clips` (nome e quadros).
+Argumentos úteis de `view_model`:
+- `preset`: `turntable` (4 ângulos), `turntable8`, `front_back`, `clip`, `weights`; ou `views=[...]` (até 16 câmeras).
+- Câmera: `yaw` (0 frente, 90 direita do modelo, 180 costas), `elev`, `zoom`, `box=[u0,v0,u1,v1]` (grade `0..1` igual à do `inspect_rig`).
+- Tempo/pose: `clip` + `frame` (ou `preset="clip"` + `frames`), `pose={"LeftUpperArm":[0,0,80]}`.
+- `shading`: `textured` (sem luz, mostra a cor real), `clay` (argila: forma pura), `weights` + `bone` (azul 0 → vermelho 1), `skeleton` (ossos dentro de corpo fantasma).
+- Use `size` menor (192–256) na triagem; aproxime só onde há dúvida.
 
-## Receitas
+## 2. Receitas rápidas
 
-**Antes de entregar qualquer modelo.** `inspect_model`, compare **cada vista** com a imagem base (lado e costas são inventados), conte com franqueza o que está errado.
+**Checklist padrão antes de entregar.** `inspect_model(job_id)`. Confira `pbr` (`ao_mean`, `metallic_mean`, `roughness_mean`, `vram_peak_mb`), `retopo` (`quad_pct`, `non_manifold_edges`) e compare **frente, lado e costas** com a imagem base.
 
-**Costas e lados ruins (cor borrada, desbotada, sem o detalhe da imagem).** `view_model(preset="front_back")` e `turntable8`. O que a imagem não mostra é inventado: o motor Hunyuan preenche o que não viu com uma média borrada das cores vistas; o Pixal3D gera esses lados de verdade. Para personagem, tente `engine="pixal3d"`; para o que precisa ficar no Hunyuan, `retexture_model(ai_back=True)` (paga) ou mande `views=` com as costas.
+**Costas, brilho ou costuras.** `view_model(preset="front_back")` e `preset="turntable8"`. Com o pipeline híbrido PBR (`Hunyuan3D-2 + TRELLIS.2-4B`), costas já saem completas; se faltar um detalhe específico, use folha `turnaround=` (grátis) ou veja [3dengine-texture](../3dengine-texture/SKILL.md).
 
-**Forma suspeita (inchaço, buraco, parte inventada).** `view_model(shading="clay", preset="turntable8")`: sem textura, a forma aparece como é. Parte que nunca existiu: `regenerate_model(count=3, rig=False)`.
+**Forma suspeita (inchaço, buraco, peça inventada).** `view_model(shading="clay", preset="turntable8")`. Se a argila confirmar defeito de semente: `regenerate_model(count=3, rig=False)` → `compare_models`.
 
-**Rig em movimento.** `view_model(preset="clip", clip="Walk", frames=8, yaw=35)`, depois `Cheer`, `Jump`. Ombro: `box` no ombro + `shading="clay"` + `clip="Cheer", frame=14`. Origem do puxão: `preset="weights", bone="LeftUpperArm"`. Detalhes em `3dengine-rigging`.
+**Topologia pós-retopo.** `view_model(shading="clay", preset="turntable")` comparando com a mesma câmera antes do `retopo_model` — confirme silhueta e `ao_mean` em [3dengine-retopo](../3dengine-retopo/SKILL.md).
 
-**Testar uma junta sem refazer nada.** `pose={"RightUpperArm":[0,0,-90],"RightLowerArm":[0,60,0]}` em cima do repouso ou de um quadro de animação.
+**Rig em movimento.** `view_model(preset="clip", clip="Walk", frames=8, yaw=35)`, depois `Cheer` e `Jump`. Ombro: `box` + `shading="clay"` + `clip="Cheer", frame=14`. Origem do puxão: `preset="weights", bone="LeftUpperArm"`.
 
-**Comparar antes e depois de um conserto.** Use a **mesma** câmera nas duas chamadas (mesmos `views`), ou `compare_models`.
+## 3. Regras e roteamento
 
-## Regras
+- Olhe as imagens de verdade — métricas não enxergam olhos tortos ou acessórios errados.
+- Nomes de osso e animação vêm de `bones` e `clips` (erro 422 indica nome inválido).
+- Ao comparar antes/depois, mantenha a **mesma câmera** (`views`).
 
-- Olhe a imagem de verdade. `rig_findings` e métricas só dizem o que um programa vê.
-- Imagem demais custa contexto: `size` menor (192–256) e poucas câmeras bastam para triagem; aproxime só onde há dúvida.
-- Nomes de osso e de animação vêm de `bones` e `clips`; não os invente.
-- Erro 422 do `view_model` diz o que está errado (osso ou animação desconhecidos): corrija o nome e repita.
-- Não há captura da interface web: o 3D que o usuário vê no app é o mesmo `.glb` que estas câmeras renderizam.
+| O que você encontrou | Vá para |
+|---|---|
+| Textura, costas, `metallic_mean` alto ou `turnaround` | [3dengine-texture](../3dengine-texture/SKILL.md) |
+| Topologia triangulada densa ou conferência pós-retopo | [3dengine-retopo](../3dengine-retopo/SKILL.md) |
+| Junta deslocada, ombro rasgando, capa puxada | [3dengine-rigging](../3dengine-rigging/SKILL.md) |
+| Pés escorregando, ciclo ou escolha de clips | [3dengine-animation](../3dengine-animation/SKILL.md) |
+| Tudo aprovado → exportar | [3dengine](../../SKILL.md) |

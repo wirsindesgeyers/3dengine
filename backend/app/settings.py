@@ -105,6 +105,7 @@ def public(storage: Path | None = None) -> dict:
         "vision": bool(ai.vision_config(raw)),
         "image": bool(ai.image_config(raw)),
         "blender": blender,
+        "pbr": pixal3d.pbr_status(s),
         "pixal3d": pixal3d.status(s),
     }
     s["catalog"] = {

@@ -308,3 +308,28 @@ async def test_all_mcp_tools_resources_prompts_and_docs_are_documented(app_and_m
     for pr in await mcp.list_prompts():
         assert pr.description and len(pr.description.strip()) >= 20
         assert f"`{pr.name}`" in docs_text, f"MCP prompt '{pr.name}' is missing from docs/MCP.md"
+
+
+def test_server_instructions_fit_within_limit():
+    length = len(mcpmod.SERVER_INSTRUCTIONS)
+    assert length <= mcpmod.INSTRUCTIONS_LIMIT, (
+        f"SERVER_INSTRUCTIONS is {length} chars (limit {mcpmod.INSTRUCTIONS_LIMIT}); trim it so MCP clients don't truncate it."
+    )
+
+
+def test_skill_markdown_links_and_mcp_uris_resolve():
+    import re
+
+    skill_files = {"3dengine": ROOT / "cli" / "SKILL.md"}
+    for f in sorted((ROOT / "cli" / "skills").glob("*/SKILL.md")):
+        skill_files[f.parent.name] = f
+
+    link_rx = re.compile(r"\]\(([^)]+SKILL\.md)\)")
+    uri_rx = re.compile(r"3dengine://skill/([a-z0-9-]+)")
+    for name, path in skill_files.items():
+        text = path.read_text(encoding="utf-8")
+        for rel in link_rx.findall(text):
+            target = (path.parent / rel).resolve()
+            assert target.is_file(), f"Broken skill link in {name} ({path}): {rel} -> {target}"
+        for skill_id in uri_rx.findall(text):
+            assert skill_id in skill_files, f"Unknown MCP skill URI in {name}: 3dengine://skill/{skill_id}"

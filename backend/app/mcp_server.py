@@ -73,55 +73,36 @@ ExportFormatName = Literal["glb", "roblox", "godot", "fbx_lod", "unreal", "fbx",
 INSTRUCTIONS_LIMIT = 4000
 SERVER_INSTRUCTIONS = """3dengine turns a picture or a description into a game-ready 3D model on the user's own GPU.
 Everything you make appears live in the user's library and web app.
+Playbooks (follow links step by step): call `read_skill` or read `3dengine://skill/3dengine` (+ `3dengine-texture`, `3dengine-retopo`, `3dengine-rigging`, `3dengine-animation`, `3dengine-workbench`).
 
-1. FIRST call `get_status`. Report any `warnings` (e.g. the server runs old code and needs a restart).
+1. FIRST call `get_status`. Report any `warnings` (e.g. stale server code, missing PBR weights, updates).
 
 2. PICK THE ROUTE FROM WHAT YOU HAVE
-A) The user gave a picture of the thing they want (attachment, file path, URL): `create_model(image=...)`.
-   It is modelled as it is: background removed locally, nothing redrawn, free. This is the normal case.
-B) Several pictures of the SAME object from different sides: `views=[...]` (free).
-C) The picture itself must change (other pose, remove a part, mix references) or there is no picture:
-   `reference_images` + `prompt`, or `prompt` alone. An image AI DRAWS A NEW PICTURE: PAID. Ask the user first
-   unless they already agreed.
-No file path for an attached picture? Ask for it; do not describe it in words instead.
+A) Picture of the thing itself (path, URL): `create_model(image=...)`. Background removed locally, nothing redrawn, free.
+B) Several angles of the SAME object: `views=[...]` (free).
+C) Free 4-panel turnaround sheet on the hybrid PBR volume: `create_model(image=..., turnaround=...)` (no paid AI).
+D) Need to redraw (other pose, remove a part, mix refs) or text only: `reference_images` + `prompt`, or `prompt` alone. Image AI DRAWS A NEW PICTURE: PAID. Ask the user first.
+No file path for an attached picture? Ask for it; never substitute text for the picture.
 
 3. LOOK AT THE PICTURE, THEN SET
-- `kind`: "character" / "creature" for anything alive; "object" otherwise.
-- `rig=True` only for a whole body, standing. A bust or a sitting pose rigs badly.
-- POSE of a character you will rig: arms CLEAR of the torso (T-pose best, A-pose ok). Arms against the body fuse
-  with it and the shoulder tears when they lift. LOOK at the picture first: if the arms touch the body, say so
-  and offer `pose='tpose'` (the image AI redraws the same character in a T-pose, then it becomes 3D: PAID,
-  ask first). Characters drawn from text come out in a T-pose. Report `body_pose`/`warnings` of a rigged model.
-- `visual` follows the picture's style: jogo (default, 10k tris), realista (hero, 20k, 2K texture),
-  psx / pixel / lowpoly only for that retro look, forma (no colour, 3D printing),
-  geometrico (boxy props with panels or text; PAID image AI paints each side).
-- `engine`: leave unset. `auto` uses the unified hybrid engine (Hunyuan3D-2 upright shape + TRELLIS.2-4B 3D PBR
-  texture with OKLab matching and feathered front photo) whenever PBR weights are installed; otherwise Pixal3D
-  for characters/creatures. Pass `engine="pixal3d"` only if you explicitly need Pixal3D to sculpt 3D back parts.
-- One object per model. Thin dangling parts (wires, chains, whiskers) come out wrong.
+- `kind`: `character` / `creature` for living things; `object` otherwise.
+- `rig=True` only for a whole standing body with arms clear of the torso (T-pose best, A-pose ok). Arms touching the torso tear shoulders: warn and offer `pose='tpose'` (PAID redraw; ask first).
+- `visual`: `jogo` (default, 10k tris, 1K), `realista` (hero, 20k, 2K), `psx`/`pixel`/`lowpoly` (retro only), `forma` (untextured, print3d), `geometrico` (boxy props/panels/text; PAID AI paints sides).
+- `engine`: leave unset (`auto`). With PBR weights installed, `auto` runs the unified hybrid engine: Hunyuan3D-2 upright shape + TRELLIS.2-4B INT8 3D PBR (360° albedo/roughness/metallic/AO ORM, OKLab + feathered front photo). Pass `engine="pixal3d"` only when you explicitly need Pixal3D to sculpt 3D back parts.
+- One object per model. Thin wires/chains/whiskers come out wrong.
 
-4. ALWAYS LOOK AT THE RESULT (returned by `create_model` / `wait_job`; again with `inspect_model`).
-Compare every view with the picture and tell the user honestly what is wrong. Unseen sides are invented.
-- Made-up or deformed part (a tail that was never there, fused limbs): it depends on the seed. Run
-  `regenerate_model(job_id, count=3, rig=False)`, pick from the comparison sheet, then `rig_model` the winner.
-  No seed is guaranteed: if every candidate repeats it, run another batch or say so.
-- Floating bits: `clean_model`. Retro look: `stylize_model`. Triangle budget: `reprocess_model`.
-- A SKELETON IS YOURS TO CHECK. Read `rig_findings`, then `inspect_rig(job_id)`: the joints in 0..1 body-map
-  coordinates, the skeleton drawn on it. A joint in the wrong place (a shield taken for an
-  arm, feet off the ground) is fixed free: `rig_model(guidance={'joints': {'elbowL': {'u': .8, 'v': .4}}})`
-  with corrected positions. Stretching shows in motion: `view_model(job_id, preset='clip',
-  clip='Walk')`, `shading='weights'`; fix with `regions`.
-- `retexture_model` and mode="quality" exist only for the default engine.
+4. ALWAYS INSPECT (`create_model`/`wait_job`/`inspect_model`, then `view_model`).
+Compare every view (front, side, back) honestly against the base image.
+- Made-up or deformed part: `regenerate_model(job_id, count=3, rig=False)`, pick from the sheet, then `rig_model` the winner.
+- Floating bits: `clean_model`. Retro look: `stylize_model`. Polycount: `reprocess_model`.
+- Clean quad mesh (for DCC editing or better deformation before rigging): `retopo_model(job_id, target_faces=4000)`.
+- Skeleton QA: read `rig_findings` -> `inspect_rig` -> fix joints free with `rig_model(guidance={'joints': ...})`; verify motion via `view_model(preset='clip', clip='Walk')` / `shading='weights'`; fix skin pull with `regions`.
+- `retexture_model` and `mode="quality"` apply to the Hunyuan/hybrid engine only.
 
-5. COST. Free: shape, texture, skeleton, style, clean, reprocess, variations of a picture model.
-Paid (external AI): new or edited pictures (reference_images, text only, `edit_model_image`), geometrico,
-`ai_back`, and the vision AI that refines skeletons when one is configured (`ai_rig=False` skips it).
-A result lists what it spent in `paid_ai`.
+5. COST. Free: shape, PBR texture, turnaround projection, retopo, skeleton, style, clean, reprocess, variations of a picture model. Paid: new/edited images (`reference_images`, text-only, `edit_model_image`, `pose='tpose'`), `geometrico`, `ai_back`, and optional vision AI (`ai_rig=False` skips it). Results list spend in `paid_ai`.
 
-6. TIME. One GPU job at a time: about 2-3 min (default engine), 2-8 min (Pixal3D). On `still_running: true`
-call `wait_job`. On failure read `get_model`, then `retry_job`.
-
-7. DELIVER with `export_model(job_id, output_path, fmt="roblox"|"godot"|"fbx_lod"|"unreal"|"glb"|"stl")`.
+6. TIME & DELIVERY. One GPU job at a time: ~1-3 min (hybrid PBR), 3-8 min (Pixal3D). On `still_running: true` call `wait_job`. On failure read `get_model`, then `retry_job`.
+Deliver with `export_model(job_id, output_path, fmt="roblox"|"godot"|"fbx_lod"|"unreal"|"glb"|"stl")`.
 Delete or cancel only when the user asks."""
 
 
@@ -298,6 +279,20 @@ def _summarize_job(job: dict[str, Any]) -> dict[str, Any]:
         }
     if res.get("fidelity") is not None:
         out["fidelity"] = res["fidelity"]
+    pbr_stage = next((s.get("data") or {} for s in res.get("stages") or [] if s.get("worker") == "texture_pbr"), None)
+    if pbr_stage:
+        out["pbr"] = {
+            k: pbr_stage[k]
+            for k in ("backend", "resolution", "tokens", "ao_mean", "metallic_mean", "roughness_mean", "vram_peak_mb", "total_s")
+            if k in pbr_stage
+        }
+    retopo_stage = next((s.get("data") or {} for s in res.get("stages") or [] if s.get("worker") == "retopo_blender"), None)
+    if retopo_stage:
+        out["retopo"] = {
+            k: retopo_stage[k]
+            for k in ("engine", "quads", "tris", "quad_pct", "non_manifold_edges", "ao_mean")
+            if k in retopo_stage
+        }
     if metrics.get("rig_type"):
         out["rig_type"] = metrics["rig_type"]
     if isinstance(metrics.get("rig_quality"), dict):
@@ -854,17 +849,26 @@ def create_mcp_server(
     def guide_troubleshooting() -> str:
         return (
             "# Troubleshooting 3dengine Models\n\n"
-            "- **Part that was never in the picture, or fused/deformed limbs on unseen sides**: `regenerate_model(job_id, count=3, rig=False)`, pick, then rig.\n"
-            "- **Result drifted from the user's picture**: it was probably redrawn. Create again with `image=` (as it is).\n"
-            "- **New options ignored / odd 4xx**: `get_status` warnings: the server may need a restart.\n"
-            "- **Blurry/melted text, decals, or panels on props**: Recreate with `visual='geometrico'`.\n"
-            "- **Floating debris/blobs around hands, feet, or base**: Call `clean_model(job_id)` (or pass `box` from `body_map_grid`).\n"
-            "- **Generic/weak organic shape**: Provide 1-3 clear front/3-4 `reference_images` instead of bare text.\n"
-            "- **Hair/cape/sleeves stretch with arms in poses**: Call `rig_model(job_id, regions=[{'box':[x0,y0,x1,y1],'follow':'not_arms'}], arm_lift='low')`.\n"
-            "- **Missing back details on organic models**: Call `retexture_model(job_id, ai_back=True, focus_box=...)`.\n"
-            "- **Too many/too few triangles**: Call `reprocess_model(job_id, target_tris=..., flat=...)`.\n"
-            "- **Job timed out while waiting**: Call `wait_job(job_id)` again; GPU work continues in background.\n"
-            "- **Transient job failure**: Inspect `get_model(job_id)` and call `retry_job(job_id)`.\n"
+            "Follow the linked specialist playbooks (`read_skill('<name>')` or `3dengine://skill/<name>`):\n"
+            "- Texture / PBR / turnaround -> `3dengine-texture`\n"
+            "- Quad topology / face budgets -> `3dengine-retopo`\n"
+            "- Camera / clay / weights QA -> `3dengine-workbench`\n"
+            "- Skeleton / joints / skinning -> `3dengine-rigging`\n"
+            "- Animation clips / loops -> `3dengine-animation`\n\n"
+            "Quick fixes:\n"
+            "- **Part never in the picture, or fused/deformed limbs**: `regenerate_model(job_id, count=3, rig=False)`, pick, then rig.\n"
+            "- **Result drifted from the user's picture**: pass `image=` (as it is, free) instead of `reference_images`.\n"
+            "- **New options ignored / odd 4xx**: check `get_status` warnings (server may need restart).\n"
+            "- **Blurry/melted text, decals, or panels on boxy props**: recreate with `visual='geometrico'` (paid AI).\n"
+            "- **Floating debris/blobs**: `clean_model(job_id)` (or pass `box` from `body_map_grid`).\n"
+            "- **Triangulated mesh needs clean quads (editing/rigging)**: `retopo_model(job_id, target_faces=4000, symmetry=...)` (keeps ORM AO/roughness/metallic).\n"
+            "- **Unseen back/sides lack exact details**: pass a free 4-panel `turnaround=...` sheet (or `views=`), or paid `retexture_model(ai_back=True)`.\n"
+            "- **Sculpted 3D back geometry missing (e.g. shield handle)**: explicitly try `regenerate_model(job_id, engine='pixal3d')` and `compare_models`.\n"
+            "- **Dark/wet creature looks overly glossy/metallic**: check `pbr.metallic_mean` in `inspect_model`; note it to the user or tweak material on export.\n"
+            "- **Joint wrong or hair/cape pulls with arms**: `inspect_rig(job_id)` + `view_model(preset='weights', bone=...)` -> `rig_model(guidance=..., regions=..., arm_lift='low')`.\n"
+            "- **Too many/too few triangles**: `reprocess_model(job_id, target_tris=..., flat=...)`.\n"
+            "- **Job timed out while waiting**: `wait_job(job_id)` again; GPU work continues in background.\n"
+            "- **Transient job failure**: read `get_model(job_id)`, then `retry_job(job_id)`.\n"
         )
 
     def _skill_files() -> dict[str, Path]:
@@ -913,13 +917,13 @@ def create_mcp_server(
         )
         return (
             f"Create a standalone 3D game asset for {target}: {description}\n\n"
-            f"Recommended workflow:\n"
-            f"1. Call `get_status` and `list_projects` to verify the server and select/create a '{target}' project.\n"
-            f"2. {step2}\n"
-            f'3. Call `create_model` with `visual="{visual}"` and `rig={needs_rig}`.\n'
-            f"4. Inspect the 4-view 3D render returned by `create_model`/`wait_job`/`inspect_model`.\n"
-            f"5. Fix any floating debris (`clean_model`), texture defects (`retexture_model`), or rig stretching "
-            f"(`rig_model`) before calling `export_model`."
+            f"Recommended workflow (playbook: `3dengine://skill/3dengine`):\n"
+            f"1. Call `get_status` and `list_projects` to verify server, hybrid PBR readiness (`pbr`), and target '{target}'.\n"
+            f"2. {step2} Optional free 4-panel sheet: `turnaround=...`.\n"
+            f'3. Call `create_model` with `visual="{visual}"` and `rig={needs_rig}` (leave `engine` unset for hybrid PBR `auto`).\n'
+            f"4. Inspect renders with `inspect_model` / `view_model` (`3dengine-workbench`).\n"
+            f"5. Fix debris (`clean_model`), texture (`retexture_model`), clean quads before rigging (`retopo_model`, `3dengine-retopo`), "
+            f"or skeleton/weights (`inspect_rig` + `rig_model`, `3dengine-rigging`) before calling `export_model`."
         )
 
     @mcp.prompt(
@@ -930,16 +934,18 @@ def create_mcp_server(
     def prompt_fix_3d_model(job_id: str, issue_description: str) -> str:
         return (
             f"Inspect and fix 3dengine model `{job_id}` for issue: {issue_description}\n\n"
-            "1. Call `inspect_model(job_id)` to view the 4-view 3D render, base image, and rig views.\n"
+            "1. Call `inspect_model(job_id)` (and `view_model` for clay/turntable8/clips/weights; see `3dengine-workbench`).\n"
             "2. Choose the lightest targeted tool:\n"
             "   - Floating artifacts -> `clean_model`\n"
-            "   - Blurry/wrong surface colors -> `retexture_model` (or recreate with `visual='geometrico'` for hard-surface)\n"
-            "   - Made-up or deformed parts -> `regenerate_model(count=3, rig=False)` and pick\n"
-            "   - Missing parts that every seed gets wrong -> `edit_model_image` (paid image AI)\n"
-            "   - Rig skinning stretching -> `rig_model` with `regions` from `body_map_grid`\n"
+            "   - Texture/back/ORM issues -> `retexture_model` (or free `turnaround=`, `visual='geometrico'` for boxy text; see `3dengine-texture`)\n"
+            "   - Need clean quad mesh -> `retopo_model(target_faces=4000, symmetry=...)` (see `3dengine-retopo`)\n"
+            "   - Made-up or deformed parts -> `regenerate_model(count=3, rig=False)` and `compare_models`\n"
+            "   - Sculpted 3D back needed -> `regenerate_model(engine='pixal3d')` and `compare_models`\n"
+            "   - Missing parts every seed gets wrong -> `edit_model_image` (paid image AI)\n"
+            "   - Joint/skinning issues -> `inspect_rig` + `rig_model(guidance=..., regions=..., arm_lift='low')` (see `3dengine-rigging`)\n"
             "   - Retro PSX/pixel aesthetic -> `stylize_model`\n"
             "   - Polycount/flatness -> `reprocess_model`\n"
-            "3. Re-inspect the resulting job render to confirm the fix."
+            "3. Re-inspect with the same camera to confirm the fix."
         )
 
     # ------------------------------------------------------------------ status & projects
@@ -966,11 +972,14 @@ def create_mcp_server(
         queued = [_summarize_job(j) for j in jobs if j.get("status") == "queued"]
         pack = next((p for p in setup.get("packs") or [] if p.get("id") == setup.get("pack")), None)
         warnings: list[str] = []
+        pbr = st.get("pbr") or {"available": False, "backend": None, "missing": []}
         p3d = st.get("pixal3d") or {"available": False}
-        if not p3d.get("available"):
+        if not pbr.get("available") and not p3d.get("available"):
+            miss = ", ".join(pbr.get("missing") or []) or "trellis2_shape_enc, trellis2_tex"
             warnings.append(
-                "Pixal3D (the second engine) is not installed. Characters and creatures come out clearly better with it "
-                "(clean back and sides; the default engine blurs them). Tell the user; what to download is in `pixal3d.install`."
+                f"Hybrid 3D PBR texturing (TRELLIS.2-4B INT8, ~4.2 GB MIT) is not ready (missing: {miss}). "
+                "Legacy multiview texturing blurs unseen sides/backs. Tell the user to download the `standard` pack "
+                "weights (`trellis2_shape_enc` + `trellis2_tex`) via Setup or `python -m app.fetch_models --pack standard`."
             )
         if update.get("supported") and update.get("behind"):
             titles = "; ".join(c.get("title", "") for c in (update.get("commits") or [])[:3])
@@ -1004,6 +1013,7 @@ def create_mcp_server(
                 "blender": bool(st.get("blender")),
                 "blender_path": st.get("blender"),
             },
+            "pbr": pbr,
             "pixal3d": p3d if p3d.get("available") else {**p3d, "install": pixal3d.install_info(p3d if p3d.get("path") else None)},
             "update": {k: update.get(k) for k in ("supported", "current", "latest", "behind", "last_update") if k in update},
             "setup_ready": bool(setup.get("ready")),
@@ -1043,7 +1053,7 @@ def create_mcp_server(
         silhouette_refine: Annotated[bool | None, Field(description="Refine decimated mesh contours against the input image silhouette by default.")] = None,
         target_tris: Annotated[int | None, Field(ge=0, le=200000, description="Default triangle budget (0 = unlimited).")] = None,
         height_m: Annotated[float | None, Field(ge=0.01, le=1000.0, description="Default real-world height in meters.")] = None,
-        engine: Annotated[EngineName | None, Field(description="Default 3D engine: auto (Pixal3D for textured characters/creatures when installed) | hunyuan | pixal3d.")] = None,
+        engine: Annotated[EngineName | None, Field(description="Default 3D engine: auto (unified hybrid Hunyuan3D-2 + TRELLIS.2 PBR when installed, else Pixal3D for characters/creatures) | hunyuan | pixal3d (optional manual override).")] = None,
     ) -> dict[str, Any]:
         """Create a new 3dengine project with engine-appropriate defaults."""
         settings: dict[str, Any] = {"target": target}
@@ -1086,7 +1096,7 @@ def create_mcp_server(
         silhouette_refine: Annotated[bool | None, Field(description="Default silhouette contour refinement toggle for image-based models.")] = None,
         target_tris: Annotated[int | None, Field(ge=0, le=200000, description="Default triangle budget.")] = None,
         height_m: Annotated[float | None, Field(ge=0.01, le=1000.0, description="Default height in meters.")] = None,
-        engine: Annotated[EngineName | None, Field(description="Default 3D engine: auto | hunyuan | pixal3d.")] = None,
+        engine: Annotated[EngineName | None, Field(description="Default 3D engine: auto (unified hybrid Hunyuan3D-2 + TRELLIS.2 PBR when installed) | hunyuan | pixal3d (optional manual override).")] = None,
     ) -> dict[str, Any]:
         """Update an existing project's name or default creation settings."""
         proj = await _resolve_project(backend, project)
@@ -1541,10 +1551,10 @@ def create_mcp_server(
 
     @mcp.tool(annotations=RO, structured_output=False)
     async def read_skill(
-        name: Annotated[str | None, Field(description="Skill to read: 3dengine (general), 3dengine-rigging, 3dengine-workbench, 3dengine-animation or 3dengine-texture. Omit to list them.")] = None,
+        name: Annotated[str | None, Field(description="Skill playbook to read: 3dengine (hub/router), 3dengine-texture, 3dengine-retopo, 3dengine-workbench, 3dengine-rigging, or 3dengine-animation. Omit to list them.")] = None,
     ) -> str:
-        """Read a 3dengine playbook (the same text the installable skills and the 3dengine://skill/* resources hold): rigging
-        conventions and joint names, the viewer recipes, animation clips, texture diagnosis. For harnesses without skills."""
+        """Read a linked 3dengine Markdown playbook (same text as installable skills and `3dengine://skill/*` resources):
+        router, hybrid PBR texturing, quad retopology, viewer QA, rigging conventions, and animation clips."""
         files = _skill_files()
         if name is None:
             out = []

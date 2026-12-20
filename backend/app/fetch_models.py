@@ -43,7 +43,10 @@ def plan(model_ids: list[str], models_dir: Path = MODELS_DIR) -> list[dict]:
         for s in infos[m.repo].siblings:
             if not any(fnmatch.fnmatch(s.rfilename, pat) for pat in m.allow):
                 continue
-            dest = models_dir / m.dir / s.rfilename
+            rel = s.rfilename
+            if m.strip_prefix and rel.startswith(m.strip_prefix):
+                rel = rel[len(m.strip_prefix):]
+            dest = models_dir / m.dir / rel
             size = s.size or 0
             if dest.is_file() and (not size or dest.stat().st_size == size):
                 continue
@@ -75,7 +78,15 @@ def download(files: list[dict], models_dir: Path, emit) -> None:
 
         def run(f=f, local_dir=local_dir, err=err) -> None:
             try:
-                hf_hub_download(f["repo"], f["file"], local_dir=local_dir)
+                got = Path(hf_hub_download(f["repo"], f["file"], local_dir=local_dir))
+                target = Path(f["dest"])
+                if got.resolve() != target.resolve():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(got), str(target))
+                    parent = got.parent
+                    while parent != local_dir and parent.is_dir() and not any(parent.iterdir()):
+                        parent.rmdir()
+                        parent = parent.parent
             except BaseException as e:  # noqa: BLE001 - reported to the caller
                 err.append(e)
 

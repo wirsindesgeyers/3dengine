@@ -1,38 +1,56 @@
 ---
 name: 3dengine-texture
-description: Qualidade de cor e textura nos modelos do 3dengine - por que costas e lados saem borrados num motor e nítidos no outro, como escolher engine, quando usar `ai_back`, `retexture_model` e `views`. Use quando o usuário reclamar de textura borrada, suja, desbotada, de costura visível ou de lado/costas sem detalhe.
+description: Pipeline de cor e PBR do 3dengine — híbrido unificado Hunyuan3D-2 + TRELLIS.2-4B INT8 PBR (ORM com AO em GPU, OKLab 3 bandas, feathering), turnaround gratuito, modo geometrico e quando usar Pixal3D manualmente. Use quando avaliar fidelidade de cor, costas, brilho metálico ou costuras.
 ---
 
-# Cor e textura
+# Cor, Textura e PBR 3D
 
-## Por que costas e lados variam
+**Navegação:** ← Hub: [3dengine](../../SKILL.md) | 🔍 Inspeção: [3dengine-workbench](../3dengine-workbench/SKILL.md) | → Próximo: [3dengine-retopo](../3dengine-retopo/SKILL.md)
+*(MCP: `3dengine://skill/3dengine` · `3dengine-workbench` · `3dengine-retopo`)*
 
-A imagem do usuário só mostra a frente. O resto é inventado, e cada motor inventa de um jeito:
+## 1. Como funciona o motor híbrido padrão (`auto`)
 
-- **Pixal3D** (padrão para personagem e criatura quando instalado): gera a forma e as cores de **todos os lados** junto; a frente é repintada com a imagem do usuário. Costas, capa, laterais e costura saem coerentes com o personagem.
-- **Hunyuan (motor padrão antigo)**: gera 6 vistas condicionadas na imagem e assa na textura (`bake_multiview` com pesos equilibrados `(1.0, 0.75, 0.85, 0.75, 0.5, 0.35)`, `bake_exp=2` e erosão reduzida); o que o modelo de difusão inventa nas costas/laterais de props detalhados costuma sair chapado/desaturado, e lacunas viram média das cores vizinhas. É limite do `Hunyuan3D-Paint v2.0 turbo` (desligar o `delight` não resolve; nem aumentar para 10–12 vistas).
+Quando `get_status().pbr.available` é `true`, `engine="auto"` (deixe sem passar) executa **Hunyuan3D-2 + TRELLIS.2-4B INT8 PBR**:
 
-Decisão prática:
-| Caso | Motor |
+1. **Forma:** Hunyuan3D-2mini gera geometria reta, sem ruído em caixas/bordas.
+2. **Volume PBR 360°:** `workers/texture_pbr` (pesos ~4,2 GB MIT, INT8 ~1,4 GB na GPU, pico 5,5–6,3 GB VRAM em ~28–43 s) gera `baseColor`, `metallic` e `roughness` em **todos os lados**.
+3. **Finalização inline (`finish.py`):** projeta a foto frontal em alta nitidez com casamento de cor **OKLab em 3 bandas** + **feathering** nas costuras (`seam jump` -64% vs Pixal3D) e assa **Ambient Occlusion (AO)** em GPU (28 vistas Fibonacci, ~0,2–0,85 s) no canal **`R`** do `metallic_roughness.png` (**ORM**: `R=AO`, `G=Roughness`, `B=Metallic`).
+
+Em GPUs de 8 GB VRAM, o teto automático é `AUTO_MAX_TOKENS_8GB = 11_500`, reduzindo a grade de voxel (`1024 → 896 → 768 → 640 → 512`) antes de estourar para memória compartilhada.
+
+## 2. Árvore de decisão (qual caminho usar)
+
+| Situação | O que passar | Custo |
+|---|---|---|
+| Foto única (personagem, criatura, prop orgânico ou geral) | `create_model(image=...)` (`engine` sem passar = `auto`) | grátis |
+| Você tem (ou gerou externamente) uma folha **4 vistas** | `create_model(image=..., turnaround=sheet.png)` — projeta direita/costas/esquerda sobre o volume PBR | grátis |
+| Várias fotos reais do mesmo objeto | `create_model(views={"front": f, "right": r, "back": b, "left": l})` | grátis |
+| Caixa, fliperama, placa, embalagem com **texto/painéis nítidos** | `visual="geometrico"` (`reference_images` + `prompt`) | **IA paga** |
+| Precisa de **geometria 3D esculpida atrás** (ex.: alça de escudo) | `engine="pixal3d"` (override manual, 3–8 min) | grátis (local) |
+| Sem pesos PBR instalados (`pbr.available: false`) | Fallback automático p/ legado `texture_hy3d` ou `pixal3d` | grátis |
+
+> **Atenção:** no motor legado `texture_hy3d` (sem PBR), lados não vistos viram média borrada quando `texture_seen < 0,58`. Avise o usuário para baixar `trellis2_shape_enc` + `trellis2_tex` (4,2 GB MIT, pacote `standard`).
+
+## 3. Checklist de diagnóstico (leia `inspect_model.pbr`)
+
+1. **Costas e laterais:** rode `view_model(job_id, preset="turntable8")` e compare com a frente (verifique se alças, capas e faixas continuam coerentes).
+2. **Separe forma de cor:** rode `view_model(job_id, shading="clay", preset="turntable8")`. Se o defeito aparece na argila, é forma → [3dengine-workbench](../3dengine-workbench/SKILL.md).
+3. **Verifique o ORM/PBR em `pbr`:**
+   - `ao_mean`: normal entre ~`0.85` e `0.95` (sombreamento sutil nas cavidades).
+   - `metallic_mean`: **ponto de atenção!** Criaturas orgânicas escuras/úmidas podem sair com `metallic_mean` alto (~`0.7–0.8`), deixando brilho plástico/metálico demais. Se acontecer, relate ao usuário (ajuste o fator metálico na engine de destino ou gere com outra semente).
+   - `vram_peak_mb` e `total_s`: confirmam execução dentro dos 8 GB sem lentidão de spillover.
+4. **Sem `turnaround` e as costas perderam um detalhe específico:** ofereça `turnaround` (grátis se o usuário tiver a folha) ou `retexture_model(ai_back=True)` (**paga**, pergunte antes).
+
+## 4. Estilos retrô
+
+- `visual="psx"|"pixel"|"lowpoly"` na criação, ou `stylize_model(job_id, preset="psx"|"pixel"|"lowres"|"none")` depois — **sem refazer malha nem rig**.
+- `reprocess_model` preserva o atlas atual (não repinta).
+
+## Próximos passos (siga o link)
+
+| Se... | Vá para |
 |---|---|
-| Personagem, criatura, qualquer coisa com costas diferentes da frente | `engine` sem passar (auto) ou `pixal3d` |
-| Objeto de formato irregular e volumoso (lenha, bico de bomba, rocha, planta) | `pixal3d` (testado: costas e lados limpos; o padrão borra) |
-| Caixa, peça fina e reta, objeto chapado, embalagem, texto, transparência (fita VHS, videocassete, bomba alta) | `hunyuan` (testado: o Pixal3D saiu torto, grosso ou com ruído) |
-| Hunyuan é obrigatório e lados/costas importam | `views={"front":..., "back":...}` (grátis, com as fotos) ou `retexture_model(ai_back=True)` (**paga**, 1 chamada gera folha turnaround 4 vistas: frente/direita/costas/esquerda com blend suave em 360°; pergunte antes) |
-
-## Como diagnosticar
-
-1. `view_model(job_id, preset="turntable8")` e compare as costas com o que a imagem sugere (cor da capa, mochila, cabelo atrás).
-2. `view_model(shading="clay", preset="turntable8")` para separar problema de **forma** de problema de **cor**.
-3. Em job do Hunyuan, leia `metrics.texture_seen` (fração do atlas vista por alguma câmera): abaixo de ~0,58 as costas serão em boa parte média borrada e o Pixal3D costuma ganhar (medido em lenha 0,44 e bico 0,55; com 0,6 ou mais o padrão ganhou). O resultado traz `engine_advice` quando vale tentar: rode `regenerate_model(engine="pixal3d")` e compare com `compare_models`. Pixal3D não instalado: `get_status().pixal3d.install` diz o que baixar; conte ao usuário.
-4. Cor desbotada geral, mas costas boas: `retexture_model` (só motor padrão).
-
-## Estilos
-
-`visual` segue o desenho: `jogo` (padrão, 1K), `realista` (2K), `psx`/`pixel`/`lowpoly` só para visual retrô, `geometrico` para caixas e placas com texto (pinta lado a lado com IA, **paga**). `stylize_model(preset="psx"|"pixel"|"lowres"|"none")` aplica ou tira o estilo na textura pronta sem refazer malha nem esqueleto.
-
-## Regras
-
-- Texturas borradas e "sujas" de difusão desagradam: seja crítico, mostre ao usuário e proponha motor ou vistas, não pós-processamento cosmético.
-- Qualquer chamada de imagem por IA é **paga**: pergunte antes.
-- Reprocessar triângulos (`reprocess_model`) não refaz a cor; `regenerate_model` troca a semente (e a invenção).
+| Textura aprovada e precisa de malha quad limpa (edição/rig) | [3dengine-retopo](../3dengine-retopo/SKILL.md) |
+| Suspeita de defeito de forma ou costura sutil | [3dengine-workbench](../3dengine-workbench/SKILL.md) |
+| Personagem pronto para ganhar esqueleto | [3dengine-rigging](../3dengine-rigging/SKILL.md) |
+| Voltar ao roteador principal | [3dengine](../../SKILL.md) |

@@ -92,7 +92,7 @@ export default function Viewport() {
   const rigged = !!job && isRigged(job);
   const [fitKey, setFitKey] = useState(0);
   const [showSource, setShowSource] = useState(true);
-  const [pbrOpen, setPbrOpen] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [compareId, setCompareId] = useState<string | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
   const [diff, setDiff] = useState<DiffReport | null>(null);
@@ -100,11 +100,12 @@ export default function Viewport() {
   const [showScale, setShowScale] = useState(false);
   const [showSockets, setShowSockets] = useState(false);
   const [light, setLight] = useState<LightPreset>("studio");
-  const pbrRef = useRef<HTMLDivElement>(null);
+  const viewMenuRef = useRef<HTMLDivElement>(null);
   const cmpRef = useRef<HTMLDivElement>(null);
-  useDismiss(pbrRef, pbrOpen, () => setPbrOpen(false));
+  useDismiss(viewMenuRef, viewMenuOpen, () => setViewMenuOpen(false));
   useDismiss(cmpRef, compareOpen, () => setCompareOpen(false));
   const activePbr = PBR_CHANNELS.find((c) => c.value === viewMode) ?? null;
+  const viewCustomized = !!activePbr || light !== "studio" || showScale || showSockets || jointsOpen;
   const comparable = useMemo(
     () =>
       Object.values(allJobs)
@@ -152,11 +153,16 @@ export default function Viewport() {
     if (!gpuBusy) setOverride(false);
   }, [gpuBusy]);
 
-  // F frames the model
+  // F frames the model, Esc closes open viewport popovers
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select")) return;
       if (e.key === "f" || e.key === "F") setFitKey((k) => k + 1);
+      else if (e.key === "Escape") {
+        setViewMenuOpen(false);
+        setCompareOpen(false);
+        setJointsOpen(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -175,45 +181,93 @@ export default function Viewport() {
           ))}
         </div>}
         {url && (
-          <div className="pbr-wrap" ref={pbrRef}>
+          <div className="pbr-wrap" ref={viewMenuRef}>
             <button
-              className="btn sm glass"
-              aria-pressed={!!activePbr}
-              aria-expanded={pbrOpen}
-              onClick={() => setPbrOpen((o) => !o)}
-              title="Inspecionar canais PBR (Albedo, AO, Roughness, Metallic)"
+              className="btn sm glass vp-view-btn"
+              aria-pressed={viewCustomized}
+              aria-expanded={viewMenuOpen}
+              onClick={() => setViewMenuOpen((o) => !o)}
+              title="Canais PBR, ambiente, luz e guias 3D"
             >
-              {activePbr ? `PBR: ${activePbr.label}` : "PBR"}
+              <span>{activePbr ? activePbr.label : "Vista"}</span>
+              {viewCustomized && <i className="vp-dot" aria-hidden />}
             </button>
-            {pbrOpen && (
-              <div className="menu pbr-menu" role="menu" aria-label="Canais PBR">
-                {PBR_CHANNELS.map((ch) => (
-                  <button
-                    key={ch.value}
-                    role="menuitemradio"
-                    aria-checked={viewMode === ch.value}
-                    title={ch.title}
-                    onClick={() => {
-                      setViewMode(ch.value);
-                      setPbrOpen(false);
-                    }}
-                  >
-                    <b>{ch.label}</b>
-                    <span className="hint">{ch.title}</span>
-                  </button>
-                ))}
+            {viewMenuOpen && (
+              <div className="menu vp-view-pop" role="dialog" aria-label="Opções de visualização">
+                <div className="vp-sec">
+                  <span className="vp-sec-title">Canal PBR</span>
+                  <div className="vp-chip-row">
+                    <button
+                      type="button"
+                      className={`chip-btn${viewMode === "shaded" ? " on" : ""}`}
+                      onClick={() => setViewMode("shaded")}
+                    >
+                      Completo
+                    </button>
+                    {PBR_CHANNELS.map((ch) => (
+                      <button
+                        key={ch.value}
+                        type="button"
+                        className={`chip-btn${viewMode === ch.value ? " on" : ""}`}
+                        title={ch.title}
+                        onClick={() => setViewMode(ch.value)}
+                      >
+                        {ch.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="vp-sec">
+                  <span className="vp-sec-title">Ambiente</span>
+                  <div className="vp-env-row">
+                    <div className="seg" role="group" aria-label="Fundo">
+                      {(Object.keys(BACKDROPS) as Backdrop[]).map((b) => (
+                        <button key={b} aria-pressed={backdrop === b} onClick={() => setBackdrop(b)} title={`Fundo ${BACKDROPS[b].label.toLowerCase()}`}>
+                          <span className={`swatch sw-${b}`} />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="vp-chip-row">
+                      {LIGHT_ORDER.map((lk) => (
+                        <button
+                          key={lk}
+                          type="button"
+                          className={`chip-btn${light === lk ? " on" : ""}`}
+                          onClick={() => setLight(lk)}
+                        >
+                          {LIGHT_PRESETS[lk].label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <div className="vp-sec">
+                  <span className="vp-sec-title">Guias</span>
+                  <div className="vp-chip-row">
+                    <button type="button" className={`chip-btn${showGrid ? " on" : ""}`} onClick={toggleGrid}>Chão</button>
+                    <button type="button" className={`chip-btn${showScale ? " on" : ""}`} onClick={() => setShowScale((v) => !v)} title="Referência de altura humana (1,75 m)">Escala 1,75m</button>
+                    {hasSockets && (
+                      <button type="button" className={`chip-btn${showSockets ? " on" : ""}`} onClick={() => setShowSockets((v) => !v)}>Sockets</button>
+                    )}
+                    {rigged && (
+                      <button
+                        type="button"
+                        className={`chip-btn${jointsOpen ? " on" : ""}`}
+                        onClick={() => {
+                          setJointsOpen((v) => !v);
+                          setViewMenuOpen(false);
+                        }}
+                      >
+                        Juntas (u,v,uy)
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
           </div>
         )}
         <div className="spacer" />
-        <div className="seg glass" role="group" aria-label="Fundo">
-          {(Object.keys(BACKDROPS) as Backdrop[]).map((b) => (
-            <button key={b} aria-pressed={backdrop === b} onClick={() => setBackdrop(b)} title={`Fundo ${BACKDROPS[b].label.toLowerCase()}`}>
-              <span className={`swatch sw-${b}`} />
-            </button>
-          ))}
-        </div>
         {url && comparable.length > 0 && (
           <div className="cmp-wrap" ref={cmpRef}>
             <button
@@ -221,9 +275,9 @@ export default function Viewport() {
               aria-pressed={!!compareUrl}
               aria-expanded={compareOpen}
               onClick={() => (compareUrl ? setCompareId(null) : setCompareOpen((o) => !o))}
-              title={compareUrl ? "Sair da comparação lado a lado" : "Comparar lado a lado com outro modelo (câmera sincronizada)"}
+              title={compareUrl ? "Sair da comparação lado a lado" : "Comparar lado a lado com outro modelo"}
             >
-              {compareUrl ? "Comparando ×" : "Comparar"}
+              {compareUrl ? "Fechar comparação" : "Comparar"}
             </button>
             {compareOpen && !compareUrl && (
               <div className="menu cmp-menu" role="menu" aria-label="Escolher modelo para comparar">
@@ -246,42 +300,8 @@ export default function Viewport() {
           </div>
         )}
         {url && (
-          <button
-            className="btn sm glass"
-            onClick={() => setLight(LIGHT_ORDER[(LIGHT_ORDER.indexOf(light) + 1) % LIGHT_ORDER.length])}
-            title="Alternar preset de iluminação (Estúdio / Quente / Frio / Contraste)"
-          >
-            Luz: {LIGHT_PRESETS[light].label}
-          </button>
-        )}
-        {url && (
-          <button className="btn sm glass" aria-pressed={showScale} onClick={() => setShowScale((v) => !v)} title="Mostrar referência de escala humana (1,75 m)">
-            1,75m
-          </button>
-        )}
-        {url && hasSockets && (
-          <button className="btn sm glass" aria-pressed={showSockets} onClick={() => setShowSockets((v) => !v)} title="Mostrar gizmos de sockets de encaixe nos ossos">
-            Sockets
-          </button>
-        )}
-        {url && (
-          <button className="btn sm glass" aria-pressed={showGrid} onClick={toggleGrid} title="Mostrar o chão quadriculado">
-            Chão
-          </button>
-        )}
-        {url && (
           <button className="icon-btn glass" onClick={() => setFitKey((k) => k + 1)} disabled={paused} title="Enquadrar  F" aria-label="Enquadrar o modelo">
             <IconFrame />
-          </button>
-        )}
-        {url && job && rigged && (
-          <button
-            className="btn sm glass"
-            aria-pressed={jointsOpen}
-            onClick={() => setJointsOpen((v) => !v)}
-            title="Ver coordenadas (u, v, uy) de cada junta e copiar JSON guidance"
-          >
-            Juntas
           </button>
         )}
         {url && job && <DetailsButton job={job} />}
@@ -348,12 +368,14 @@ export default function Viewport() {
       {url && !paused && modelLoading && <div className="vp-empty"><span className="vp-loading-text">Carregando modelo…</span></div>}
 
       {url && compareJob && job && !paused && (
-        <div className="cmp-labels" aria-hidden>
-          <span className="glass">Esq.: {job.title || job.id.slice(0, 8)}</span>
-          <span className="glass">Dir.: {compareJob.title || compareJob.id.slice(0, 8)}</span>
+        <div className="cmp-dock" aria-live="polite">
+          {diff && <DiffHud diff={diff} />}
+          <div className="cmp-labels" aria-hidden>
+            <span className="glass">Esq. {job.title || job.id.slice(0, 8)}</span>
+            <span className="glass">Dir. {compareJob.title || compareJob.id.slice(0, 8)}</span>
+          </div>
         </div>
       )}
-      {url && compareJob && diff && !paused && <DiffHud diff={diff} />}
 
       {url && !paused && job && rigged && jointsOpen && (
         <JointInspector jobId={job.id} onClose={() => setJointsOpen(false)} />

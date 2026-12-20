@@ -223,54 +223,58 @@ function Details({ job }: { job: Job }) {
         </p>
       )}
       {(map || (job.result?.maps && Object.keys(job.result.maps).length > 0)) && (
-        <div className="maps">
-          {job.result?.maps && Object.entries(job.result.maps).map(([name, url]) => (
-            <a key={name} className="map" href={url} download={`${job.title || job.id}_${name}.png`} title="Baixar a imagem">
-              <img src={url} alt="" loading="lazy" />
-              <span>{MAP_LABELS[name] ?? name}</span>
-            </a>
-          ))}
-          {map && (
-            <a className="map" href={map} target="_blank" rel="noreferrer" title="Frente do modelo usada para marcar partes do corpo">
-              <img src={map} alt="" loading="lazy" />
-              <span>Corpo</span>
-            </a>
-          )}
-        </div>
+        <Disclosure label="Texturas e mapa do corpo">
+          <div className="maps">
+            {job.result?.maps && Object.entries(job.result.maps).map(([name, url]) => (
+              <a key={name} className="map" href={url} download={`${job.title || job.id}_${name}.png`} title="Baixar a imagem">
+                <img src={url} alt="" loading="lazy" />
+                <span>{MAP_LABELS[name] ?? name}</span>
+              </a>
+            ))}
+            {map && (
+              <a className="map" href={map} target="_blank" rel="noreferrer" title="Frente do modelo usada para marcar partes do corpo">
+                <img src={map} alt="" loading="lazy" />
+                <span>Corpo</span>
+              </a>
+            )}
+          </div>
+        </Disclosure>
       )}
-      <div className="opt-row" style={{ marginTop: 8 }}>
-        <span className="opt-label">Retopologia quad</span>
-        <div className="opt-ctl" style={{ display: "flex", gap: 4 }}>
-          {[2000, 4000, 8000].map((faces) => (
-            <button
-              key={faces}
-              type="button"
-              className="chip-btn"
-              disabled={retopoBusy || job.status !== "done"}
-              onClick={() => startRetopo(faces)}
-              title="Converter em malha quad (Blender QuadriFlow) + rebake PBR automático"
-            >
-              {faces / 1000}k
-            </button>
-          ))}
+      <Disclosure label="Malha quad e ícone RGBA">
+        <div className="opt-row">
+          <span className="opt-label">Retopologia quad</span>
+          <div className="opt-ctl" style={{ display: "flex", gap: 4 }}>
+            {[2000, 4000, 8000].map((faces) => (
+              <button
+                key={faces}
+                type="button"
+                className="chip-btn"
+                disabled={retopoBusy || job.status !== "done"}
+                onClick={() => startRetopo(faces)}
+                title="Converter em malha quad (Blender QuadriFlow) + rebake PBR automático"
+              >
+                {faces / 1000}k
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
-      <div className="opt-row">
-        <span className="opt-label">Ícone RGBA (UI)</span>
-        <div className="opt-ctl" style={{ display: "flex", gap: 4 }}>
-          {[256, 512].map((sz) => (
-            <a
-              key={sz}
-              className="chip-btn"
-              href={iconUrl(job.id, sz)}
-              download={`${job.title || job.id}_icon_${sz}.png`}
-              title={`Baixar ícone PNG transparente ${sz}×${sz}`}
-            >
-              {sz}px
-            </a>
-          ))}
+        <div className="opt-row">
+          <span className="opt-label">Ícone transparente</span>
+          <div className="opt-ctl" style={{ display: "flex", gap: 4 }}>
+            {[256, 512].map((sz) => (
+              <a
+                key={sz}
+                className="chip-btn"
+                href={iconUrl(job.id, sz)}
+                download={`${job.title || job.id}_icon_${sz}.png`}
+                title={`Baixar ícone PNG transparente ${sz}×${sz}`}
+              >
+                {sz}px
+              </a>
+            ))}
+          </div>
         </div>
-      </div>
+      </Disclosure>
       <Disclosure label="Etapas">
         {job.result!.stages.map((s, i) => (
           <div className="stage-row" key={`${s.worker}-${i}`}>

@@ -408,7 +408,7 @@ export default function Composer({ project, job, sending, onSend }: {
               <Toggle checked={opts.silhouette_refine} onChange={(v) => setOpts({ ...opts, silhouette_refine: v })}
                 label="Ajustar bordas à imagem" hint="Alinha o contorno da malha com a silhueta de entrada" />
               {textured && opts.paint !== "faces" && (
-                <>
+                <Disclosure label="PBR e Style DNA">
                   <Row label="Metálico máx">
                     <Seg
                       value={opts.metallic_max === null ? "auto" : String(opts.metallic_max)}
@@ -451,7 +451,7 @@ export default function Composer({ project, job, sending, onSend }: {
                       />
                     </Row>
                   )}
-                </>
+                </Disclosure>
               )}
               <Toggle checked={opts.batch} onChange={(v) => setOpts({ ...opts, batch: v })} label="Sem pressa" hint="Roda depois das outras criações" />
             </div>

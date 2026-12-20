@@ -1180,6 +1180,7 @@ def create_mcp_server(
         prompt: Annotated[str | None, Field(description="Clear description of the single object/character to create, and how to use the reference_images.")] = None,
         reference_images: Annotated[list[str] | None, Field(description="PAID route: up to 4 pictures an image AI uses to DRAW A NEW picture following `prompt`; that drawing becomes the model. For the picture as it is, use `image` instead.")] = None,
         views: Annotated[list[str] | dict[str, str] | None, Field(description="Multi-view mode (2-16 photos/renders of the same object from different angles, or a dict mapping `front`/`right`/`back`/`left`/`top`/`threequarter` to paths/URLs, or `'front:path'` items). Uses user PNGs directly for shape (2mini vs 2mv) and face textures with zero image-AI calls.")] = None,
+        turnaround: Annotated[str | None, Field(description="Optional zero-cost 4-panel turnaround sheet (local path or URL) projected over the hybrid PBR volume (right/back/left) without forcing geometrico mode or paid API calls.")] = None,
         visual: Annotated[VisualName | None, Field(description="Preset controlling mesh + texture pipeline: `geometrico` (HARD-SURFACE: flat planes + crisp per-face AI painting, NO diffusion blur), `jogo` (10k tris, 1K), `realista` (20k tris, 2K), `psx`, `lowpoly`, `pixel`, `forma` (untextured).")] = None,
         project: Annotated[str | None, Field(description="Project ID or unique partial name (defaults to the most recently used project).")] = None,
         title: Annotated[str | None, Field(description="Short display name for the model in the library.")] = None,
@@ -1415,6 +1416,27 @@ def create_mcp_server(
             fields.pop("sheet_paint", None)
         if fields.get("paint") == "faces" and fields.get("texture") and not view_items and "sheet_paint" not in fields:
             fields["sheet_paint"] = True
+
+        if turnaround:
+            if re.match(r"^https?://", turnaround, re.I):
+                tdata, text, tstem = await _download_web_image(turnaround)
+                _save_unique(ref_dir, tstem, text, tdata)
+                tmime = mimetypes.guess_type(f"{tstem}{text}")[0] or "image/png"
+                upload_files.append(("turnaround", (f"{tstem}{text}", tdata, tmime)))
+            else:
+                tp = Path(turnaround).expanduser().resolve()
+                if not tp.is_file():
+                    raise ToolError(f"Turnaround file not found: {tp}")
+                text = tp.suffix.lower()
+                if text not in (IMAGE_EXTS | {".bmp"}):
+                    raise ToolError(f"Unsupported turnaround file type '{text}' for {tp.name}")
+                tdata = tp.read_bytes()
+                tfname = tp.name
+                if text == ".bmp":
+                    tdata = _to_png_bytes(tdata, max_side=4096)
+                    tfname = f"{tp.stem}.png"
+                tmime = mimetypes.guess_type(tfname)[0] or "application/octet-stream"
+                upload_files.append(("turnaround", (tfname, tdata, tmime)))
 
         how = (
             f" · {len(view_items)} view(s)" if view_items
@@ -1708,6 +1730,31 @@ def create_mcp_server(
         if silhouette_refine is not None:
             body["silhouette_refine"] = silhouette_refine
         job = await backend.json_req("POST", f"/api/jobs/{job_id}/actions/reprocess", json_body=body)
+        return await _finish_job_response(backend, job, wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
+
+    @mcp.tool(annotations=CREATE, structured_output=False)
+    async def retopo_model(
+        job_id: Annotated[str, Field(description="Finished job ID to retopologize into a clean quad mesh with rebaked PBR maps.")],
+        target_faces: Annotated[int, Field(ge=200, le=100000, description="Target quad face count (default 4000).")] = 4000,
+        engine: Annotated[Literal["auto", "quadriflow", "instant_meshes"], Field(description="Quad remesher backend (default 'auto' -> Blender QuadriFlow).")] = "auto",
+        texture_size: Annotated[Literal[1024, 2048] | None, Field(description="Rebaked PBR atlas size (1024 or 2048).")] = None,
+        symmetry: Annotated[bool, Field(description="Enable X symmetry in QuadriFlow (good for characters/symmetric props).")] = False,
+        preserve_sharp: Annotated[bool, Field(description="Preserve sharp edges/creases during QuadriFlow.")] = True,
+        wait: Annotated[bool, Field(description="Wait for completion and return updated renders.")] = True,
+        wait_timeout_s: Annotated[int, Field(ge=5, le=1800, description="Max seconds to wait before returning `still_running: true`.")] = 300,
+        ctx: Context | None = None,
+    ) -> list[Any]:
+        """Convert a triangulated model into a clean quad-topology mesh (Blender QuadriFlow / optional Instant Meshes)
+        and automatically rebake baseColor, metallicRoughness, and normal via Cycles."""
+        body: dict[str, Any] = {
+            "target_faces": target_faces,
+            "engine": engine,
+            "symmetry": symmetry,
+            "preserve_sharp": preserve_sharp,
+        }
+        if texture_size is not None:
+            body["texture_size"] = texture_size
+        job = await backend.json_req("POST", f"/api/jobs/{job_id}/actions/retopo", json_body=body)
         return await _finish_job_response(backend, job, wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
 
     @mcp.tool(annotations=CREATE, structured_output=False)

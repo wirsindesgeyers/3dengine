@@ -64,6 +64,7 @@ O que a imagem não mostra é inventado, e a invenção muda com a semente. Nenh
 | Esqueleto do tipo errado | `rig_model(job_id, rig_type="humanoid"\|"bird"\|"quadruped"\|"serpent")` |
 | Estilo retrô | `stylize_model(job_id, preset="psx"\|"pixel"\|"lowres")` |
 | Triângulos demais ou de menos | `reprocess_model(job_id, target_tris=...)` |
+| Precisa de malha quad limpa para editar/animar | `retopo_model(job_id, target_faces=4000)` |
 | Textura fraca (só motor padrão) | `retexture_model(job_id, ...)` |
 
 Abaixo de uns 10 mil triângulos, confira cabelo e alças no Pixal3D. Cobra: peça a imagem esticada em S vista em 3/4; enrolada vira uma massa só.
@@ -94,6 +95,7 @@ No Windows: `3de <comando>` (PowerShell/cmd) ou `3de.cmd <comando>` (Git Bash); 
 3de rig <id> [--rig-type humanoid] [--no-ai-rig] [--guidance juntas.json] [--region x0,y0,x1,y1:not_arms] --wait
 3de stylize <id> psx --wait
 3de reprocess <id> 6000 --wait
+3de retopo <id> --faces 4000 --wait
 3de retexture <id> --description "..." --wait
 3de edit <id> "english instruction" --wait      # paga
 3de quality <id> --detail alto --wait           # só motor padrão

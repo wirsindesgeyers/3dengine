@@ -1,0 +1,10 @@
+name = "retopo_blender"
+entry = "main.py"
+env = "gpu"   # only needs stdlib; Blender does the work in its own process
+pythonpath = ["."]
+inputs = ["mesh/glb"]
+outputs = ["mesh/glb", "image/png"]
+ram_soft_limit_mb = 8000
+ram_hard_limit_mb = 12000
+timeout_s = 900
+stall_timeout_s = 600

@@ -29,7 +29,7 @@ log = logging.getLogger("harness.queue")
 PRIORITY_INTERACTIVE = 1
 PRIORITY_BATCH = 0
 MIN_FREE_DISK_GB = 1.5  # meshes, textures and Blender temp files; below this a job fails before starting
-GPU_WORKERS = ("bg_remove", "shape_hy3d", "texture_hy3d", "texture_faces", "pixal3d_gen", "pixal3d_export")
+GPU_WORKERS = ("bg_remove", "shape_hy3d", "texture_hy3d", "texture_pbr", "texture_faces", "pixal3d_gen", "pixal3d_export")
 
 
 def default_resolve_spec(worker: str) -> WorkerSpec:

@@ -26,6 +26,37 @@ RESOLUTION = 1536  # the staged engine lowers it by itself when the card or the 
 MIN_FREE_DISK_GB = 3.0  # the decoded mesh waits on disk between the two stages
 # "retro look" grids for its texture atlas (many small islands): the defaults of texture_style erase eyes there
 STYLE_PIXELS = {"psx": 384, "pixel": 256, "lowres": 512}
+SHAPE_ENC_REL = Path("models") / "trellis2_shape_enc" / "shape_enc_next_dc_f16c32_fp16.safetensors"
+TRELLIS2_TEX_FLOW_REL = Path("models") / "trellis2_tex" / "slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors"
+TRELLIS2_TEX_DEC_REL = Path("models") / "trellis2_tex" / "tex_dec_next_dc_f16c32_fp16.safetensors"
+
+
+def pbr_status(settings: dict | None = None, *, storage_dir: Path | None = None) -> dict:
+    """Availability of the 3D PBR texture worker (`workers/texture_pbr`), preferring standalone
+    TRELLIS.2-4B PBR weights (~4.2 GB, INT8 ~1.4 GB VRAM) when installed, else Pixal3D's tex_flow."""
+    root = home(settings)
+    st = status(settings)
+    base = storage_dir or STORAGE_DIR
+    enc = base / SHAPE_ENC_REL
+    t2_flow = base / TRELLIS2_TEX_FLOW_REL
+    t2_dec = base / TRELLIS2_TEX_DEC_REL
+    has_venv = st["available"] or (python_of_venv(root / "venv").is_file() and (root / "app" / "pixal3d" / "staged").is_dir())
+    has_t2 = t2_flow.is_file() and t2_dec.is_file()
+    missing: list[str] = []
+    if not enc.is_file():
+        missing.append(f"shape encoder ({SHAPE_ENC_REL})")
+    if not has_venv:
+        missing.extend(st["missing"] or ["ambiente Python / runtime (venv)"])
+    elif not has_t2 and st["missing"]:
+        missing.extend(st["missing"])
+    backend = "trellis2" if (has_t2 and enc.is_file() and has_venv) else ("pixal3d" if (st["available"] and enc.is_file()) else None)
+    return {
+        "available": not missing,
+        "backend": backend,
+        "path": str(root),
+        "shape_enc": str(enc),
+        "missing": missing,
+    }
 
 
 def home(settings: dict | None = None) -> Path:
@@ -112,7 +143,9 @@ def advice_for_job(job: dict) -> dict | None:
     Reasons: a character/creature on the default engine, or a default-engine texture whose unseen part (the sides and
     back) was mostly filled by averaging. `how` is what to call; whether it is installed is `get_status().pixal3d`."""
     res = job.get("result") or {}
-    if job.get("status") != "done" or any(s.get("worker", "").startswith("pixal3d") for s in res.get("stages", [])):
+    if job.get("status") != "done" or any(
+        s.get("worker", "").startswith("pixal3d") or s.get("worker") == "texture_pbr" for s in res.get("stages", [])
+    ):
         return None
     params = job.get("params") or {}
     metrics = res.get("metrics") or {}

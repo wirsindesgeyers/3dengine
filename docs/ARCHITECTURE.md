@@ -449,13 +449,19 @@ reconhecem os nomes). Malhas com esqueleto saem só com LOD0. Reimportado no Ble
 triângulos e casca de 164. Ao importar GLBs com rig, o objeto "Icosphere" (forma dos ossos no glTF) é
 apagado em todos os formatos. O cache de exportação é refeito quando `export.py` é mais novo que ele.
 
-**Costas pela IA de imagem** (`ai_back`, `workers/texture_hy3d/backview.py`): com um gerador de imagem
-configurado, o texturizador pede a mesma figura vista de trás, recorta com BiRefNet e enquadra como a
-frente. Depois alinha à silhueta traseira (câmera azim 180), faz o mesmo ajuste fino (flow) da frente,
-guiado pela vista traseira do multiview, e projeta por baixo da frente: a imagem enviada sempre ganha
-onde as duas veem a superfície. Se o encaixe ficar abaixo de 0,6 de IoU ou a IA falhar, as costas do
-multiview ficam e o motivo vai para `metrics.reference.back`. Testado com IA simulada: encaixe 0,58 →
-0,77 após o flow, 9,9% da textura vinda das costas e a frente intacta.
+**Lados e costas pela IA de imagem** (`ai_back`, `workers/texture_hy3d/backview.py`): com um gerador de imagem
+configurado, o texturizador pede **uma folha turnaround com 4 vistas ortográficas** (`front`, `right`, `back`,
+`left` — mesma 1 chamada paga de antes, reusando `texture_faces/turnaround.py`), recorta `right`/`back`/`left`
+em uma única carga do BiRefNet e enquadra como a frente. Antes de projetar, `pick_side_order` verifica se a IA
+trocou ou espelhou `right`/`left` contra as silhuetas da malha (azim `±90`). Cada vista passa pelo ajuste fino
+(`flow`) e `gather`, e as três vistas da IA são misturadas por **média ponderada por `w²`** (união probabilística
+de alfa) para evitar costuras verticais em cilindros e cantos. A foto enviada sempre vence na frente, e o ajuste
+de cor/croma do multiview (`match_chroma`) roda **antes** das vistas da IA para não desbotar lados e costas. Se a
+folha não dividir em 4 painéis limpos (ou o provedor rejeitar `1536x1024`), cai automaticamente para o pedido
+simples só das costas (`generate_back`). Os resultados vão para `metrics.reference.back` e
+`metrics.reference.sides`. Além disso, o bake local (`bake.bake_multiview`) equilibra os pesos das 6 câmeras
+(`(1.0, 0.75, 0.85, 0.75, 0.5, 0.35)`, `bake_exp=2`), reduz a erosão de borda de `17×17` para `5×5` px em 2048 px
+(`angle_thres=80°`) e registra também `metrics.uv_seen`.
 
 **Coleta por texel** (`reference.gather` + `fill_gaps`): o `back_project` do Hunyuan espalha pixels
 da vista no atlas e descarta os pixels perto de toda quina de profundidade. No rosto, essas quinas são

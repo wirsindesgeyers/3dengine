@@ -536,6 +536,143 @@ def match_chroma(mv_rgb, mv_region, ref_rgb, ref_region):
     return out, {"ratio": [round(float(r), 3) for r in ratio], "mv_spread": sat(a), "ref_spread": sat(b)}
 
 
+def _srgb_to_linear(c):
+    import torch
+
+    return torch.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055).clamp(min=0.0) ** 2.4)
+
+
+def _linear_to_srgb(c):
+    import torch
+
+    c = c.clamp(min=0.0)
+    return torch.where(c <= 0.0031308, c * 12.92, 1.055 * (c.clamp(min=1e-8) ** (1.0 / 2.4)) - 0.055)
+
+
+def srgb_to_oklab(rgb):
+    """sRGB [..., 3] in 0..1 -> perceptual OKLab [..., 3] (L in 0..1, a/b ~ -0.4..0.4)."""
+    import torch
+
+    lin = _srgb_to_linear(rgb.clamp(0.0, 1.0))
+    m1 = torch.tensor(
+        ((0.4122214708, 0.5363325363, 0.0514459929),
+         (0.2119034982, 0.6806995451, 0.1073969566),
+         (0.0883024619, 0.2817188376, 0.6299787005)),
+        device=rgb.device, dtype=rgb.dtype,
+    )
+    lms = (lin @ m1.T).clamp(min=0.0) ** (1.0 / 3.0)
+    m2 = torch.tensor(
+        ((0.2104542553, 0.7936177850, -0.0040720468),
+         (1.9779984951, -2.4285922050, 0.4505937099),
+         (0.0259040371, 0.7827717662, -0.8086757660)),
+        device=rgb.device, dtype=rgb.dtype,
+    )
+    return lms @ m2.T
+
+
+def oklab_to_srgb(lab):
+    """OKLab [..., 3] -> sRGB [..., 3] clamped to 0..1."""
+    import torch
+
+    m1_inv = torch.tensor(
+        ((1.0, 0.3963377774, 0.2158037573),
+         (1.0, -0.1055613458, -0.0638541728),
+         (1.0, -0.0894841775, -1.2914855480)),
+        device=lab.device, dtype=lab.dtype,
+    )
+    lms = (lab @ m1_inv.T) ** 3
+    m2_inv = torch.tensor(
+        ((4.0767416621, -3.3077115913, 0.2309699292),
+         (-1.2684380046, 2.6097574011, -0.3413193965),
+         (-0.0041960863, -0.7034186147, 1.7076147010)),
+        device=lab.device, dtype=lab.dtype,
+    )
+    return _linear_to_srgb(lms @ m2_inv.T).clamp(0.0, 1.0)
+
+
+def match_oklab(pbr_rgb, ref_rgb, overlap_mask, *, bands: int = 3, sigma: float = 0.22):
+    """Perceptual OKLab multi-band color transfer from `ref_rgb` onto `pbr_rgb` over `overlap_mask`.
+
+    Replaces global RGB mean/std matching so multi-material props (metal + wood + painted labels)
+    keep their distinct hues while shadows, midtones, and highlights align smoothly to the photo.
+    """
+    import torch
+
+    n_ov = int(overlap_mask.sum())
+    if n_ov < 500:
+        return pbr_rgb, {"space": "oklab", "bands": 0, "skipped": "pouca sobreposição"}
+
+    pbr_lab = srgb_to_oklab(pbr_rgb)
+    ref_px = srgb_to_oklab(ref_rgb[overlap_mask])
+    pbr_px = pbr_lab[overlap_mask]
+
+    # Global affine baseline in OKLab (gently clamped so noise/glints never blow out saturation)
+    mu_r, mu_p = ref_px.mean(0), pbr_px.mean(0)
+    sd_r, sd_p = ref_px.std(0).clamp(min=1e-3), pbr_px.std(0).clamp(min=1e-3)
+    gain = torch.stack([
+        (sd_r[0] / sd_p[0]).clamp(0.65, 1.50),
+        (sd_r[1] / sd_p[1]).clamp(0.65, 1.40),
+        (sd_r[2] / sd_p[2]).clamp(0.65, 1.40),
+    ])
+    out_lab = (pbr_lab - mu_p) * gain + mu_r
+    base_ov = (pbr_px - mu_p) * gain + mu_r
+
+    # Smooth luminance-band residual shift for multi-material props (shadows / midtones / highlights)
+    used_bands = 0
+    if bands >= 2 and n_ov >= 2000:
+        L_ov = pbr_px[:, 0]
+        qs = torch.linspace(0.2, 0.8, bands, device=pbr_rgb.device)
+        centers = torch.quantile(L_ov, qs)
+        res_acc = torch.zeros_like(out_lab)
+        w_sum = torch.zeros_like(out_lab[..., :1])
+        inv_2s2 = 1.0 / max(2.0 * sigma * sigma, 1e-4)
+        for c in centers:
+            w_ov = torch.exp(-((L_ov - c) ** 2) * inv_2s2)
+            if float(w_ov.sum()) < 250.0:
+                continue
+            w_norm = w_ov / w_ov.sum()
+            delta = ((ref_px - base_ov) * w_norm[:, None]).sum(0)
+            delta = torch.stack([delta[0].clamp(-0.12, 0.12), delta[1].clamp(-0.08, 0.08), delta[2].clamp(-0.08, 0.08)])
+            w_img = torch.exp(-((pbr_lab[..., 0:1] - c) ** 2) * inv_2s2)
+            res_acc = res_acc + w_img * delta
+            w_sum = w_sum + w_img
+            used_bands += 1
+        if used_bands > 0:
+            out_lab = out_lab + res_acc / w_sum.clamp(min=1e-4)
+
+    out_lab[..., 0] = out_lab[..., 0].clamp(0.0, 1.0)
+    out_lab[..., 1:] = out_lab[..., 1:].clamp(-0.4, 0.4)
+    out = oklab_to_srgb(out_lab)
+    return out, {
+        "space": "oklab",
+        "bands": used_bands,
+        "mean_shift": [round(float(x), 3) for x in (mu_r - mu_p)],
+        "std_gain": [round(float(x), 3) for x in gain],
+    }
+
+
+def feather_mask(w, radius: int | None = None):
+    """Softly feather the outer border of projection weight `w` [T,T,1] on GPU so the crisp front
+    photo blends seamlessly into the 3D PBR base along grazing/silhouette edges."""
+    import torch
+    import torch.nn.functional as F
+
+    T = w.shape[0]
+    if radius is None:
+        radius = max(3, int(round(8 * T / 2048)))
+    k = radius * 2 + 1
+    wt = w.permute(2, 0, 1)[None].float()
+    # Two-pass separable box blur acts as a smooth triangular ramp around the boundary
+    pad = radius
+    b1 = F.avg_pool2d(F.pad(wt, (pad, pad, 0, 0), mode="replicate"), kernel_size=(1, k), stride=1)
+    b1 = F.avg_pool2d(F.pad(b1, (0, 0, pad, pad), mode="replicate"), kernel_size=(k, 1), stride=1)
+    # Keep high-confidence interior crisp; soften only where weight drops near the border
+    soft = torch.minimum(wt, b1)
+    inner = (wt > 0.85).float() * (b1 > 0.80).float()
+    out = torch.where(inner > 0.5, wt, soft)
+    return out[0].permute(1, 2, 0).to(w.dtype)
+
+
 def fidelity(render, texture, view, focus_box_view=None, R: int = 512, azim: float = 0, elev: float = 0) -> dict:
     """How much the textured model, seen from the front, looks like the picture: silhouette IoU
     and structural similarity (SSIM, grayscale) inside the focus box (the face) or over the

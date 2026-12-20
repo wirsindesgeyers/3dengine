@@ -168,6 +168,10 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             raise HTTPException(422, pixal3d.unavailable_message(st))
         return engine
 
+    def pbr_ready() -> bool:
+        return ("image_to_3d_pbr" in q.pipelines
+                and pixal3d.pbr_status(settingsmod.load(h.storage_dir), storage_dir=h.storage_dir)["available"])
+
     def painted_by_faces(src: dict) -> bool:
         sp = src.get("params") or {}
         return (sp.get("paint") == "faces" or bool(sp.get("views"))) and is_textured(src)
@@ -271,7 +275,9 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                     image=img,
                     seed_from="post",
                 )
-            return submit_derived(src, "texture_existing" + rig, "textura", extra, image=img, seed_from="post", drop=drop)
+            use_ai_back = bool(p.get("ai_back") if "ai_back" in p else (src.get("params") or {}).get("ai_back"))
+            tex_pipe = "texture_existing_pbr" if (pbr_ready() and not use_ai_back) else "texture_existing"
+            return submit_derived(src, tex_pipe + rig, "textura", extra, image=img, seed_from="post", drop=drop)
         if action in ("variation", "quality"):
             sp = src.get("params") or {}
             has_views = bool(sp.get("views"))
@@ -289,9 +295,12 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             if painted_by_faces(src) and not has_views:
                 need_image_ai()
             keep_rig = bool(rig) and p.get("rig") is not False  # several variations: rig only the chosen one
+            use_pbr = (engine == "hunyuan" and textured and not has_views and sp.get("paint") != "faces"
+                       and not sp.get("ai_back") and pbr_ready()
+                       and (alpha or sp.get("remove_bg", "auto") != "never"))
             pipe = choose_pipeline(img.name if img is not None else None, alpha, sp.get("remove_bg", "auto"),
                                    texture=textured, rig=keep_rig,
-                                   paint=sp.get("paint") or "", has_views=has_views, engine=engine)
+                                   paint=sp.get("paint") or "", has_views=has_views, engine=engine, pbr=use_pbr)
             octree = p.get("octree_resolution") or 380
             if action == "quality" and octree not in (256, 320, 380):
                 raise HTTPException(422, "octree_resolution deve ser 256, 320 ou 380")
@@ -321,11 +330,33 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 pick_engine("pixal3d", texture=True, cut_out_possible=alpha or remove_bg != "never")
                 pipe = choose_pipeline(img.name, alpha, remove_bg, rig=bool(rig), engine="pixal3d")
                 return submit_derived(src, pipe, label, {**extra, "engine": "pixal3d"}, image=img, seed_from=None)
+            use_pbr = (is_textured(src) and not painted_by_faces(src)
+                       and not (src.get("params") or {}).get("ai_back") and pbr_ready())
             pipe = ("reprocess_existing" if not is_textured(src) else
-                    "reprocess_faces_existing" if painted_by_faces(src) else "reprocess_tex_existing") + rig
+                    "reprocess_faces_existing" if painted_by_faces(src) else
+                    "reprocess_tex_existing_pbr" if use_pbr else "reprocess_tex_existing") + rig
             if p.get("silhouette_refine") is not None:
                 extra["silhouette_refine"] = bool(p["silhouette_refine"])
             return submit_derived(src, pipe, label, extra, image=img, seed_from="shape")
+        if action == "retopo":
+            target_faces = int(p.get("target_faces") or 4000)
+            if not 200 <= target_faces <= 100_000:
+                raise HTTPException(422, "target_faces fora da faixa 200–100000")
+            retopo_engine = str(p.get("engine") or "auto").lower()
+            if retopo_engine not in ("auto", "quadriflow", "instant_meshes"):
+                raise HTTPException(422, "engine de retopologia deve ser auto, quadriflow ou instant_meshes")
+            if p.get("texture_size") not in (None, 1024, 2048):
+                raise HTTPException(422, "texture_size deve ser 1024 ou 2048")
+            extra = {
+                "target_faces": target_faces,
+                "retopo_engine": retopo_engine,
+                "texture_size": int(p.get("texture_size") or (src.get("params") or {}).get("texture_size") or 2048),
+                "symmetry": bool(p.get("symmetry", False)),
+                "preserve_sharp": bool(p.get("preserve_sharp", True)),
+            }
+            label = f"retopo {target_faces // 1000 if target_faces >= 1000 else target_faces}{'k' if target_faces >= 1000 else ''}q"
+            seed_from = "unrigged" if is_rigged(src) else "final"
+            return submit_derived(src, "retopo_existing", label, extra, image=img, seed_from=seed_from)
         if action == "stylize":
             if not is_textured(src):
                 raise HTTPException(422, "este modelo não tem textura: pinte ele primeiro")
@@ -433,6 +464,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         refs: list[UploadFile] | None = File(None),
         views: list[UploadFile] | None = File(None),
         view_labels: str | None = Form(None),
+        turnaround: UploadFile | None = File(None),
     ) -> dict:
         """guide=true: `file` (and up to 3 more `refs`) are reference pictures; the image AI draws
         a clean front view from them and `prompt`, and that picture becomes the 3D model.
@@ -581,9 +613,12 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             engine_used = pick_engine(engine, texture=texture, preset=preset, paint=paint, has_views=bool(view_entries),
                                       mesh_input=has_file and ext in MESH_EXTS,
                                       cut_out_possible=not has_file or guide or has_alpha or remove_bg != "never")
+            use_pbr = (engine_used == "hunyuan" and texture and not paint and not view_entries
+                       and not ai_back and pbr_ready()
+                       and (not has_file or guide or has_alpha or remove_bg != "never"))
             pipeline = styled(choose_pipeline(name or None, has_alpha, remove_bg, texture=texture, rig=rig, style=bool(tex_style),
                                               guided=guide, paint=paint, geo_image=True, has_views=bool(view_entries),
-                                              engine=engine_used))
+                                              engine=engine_used, pbr=use_pbr))
         except HTTPException:
             shutil.rmtree(jdir, ignore_errors=True)
             raise
@@ -613,6 +648,16 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             params["texture_style"] = tex_style
         if prompt:
             params.update(prompt=prompt[:2000], style=(style or "").strip()[:300] or None)
+        turnaround_path: str | None = None
+        if turnaround is not None and turnaround.filename:
+            text = Path(turnaround.filename).suffix.lower()
+            if text not in IMAGE_EXTS:
+                raise HTTPException(415, f"turnaround não é imagem: {turnaround.filename}")
+            dest_t = jdir / f"turnaround{text}"
+            await save(turnaround, dest_t)
+            turnaround_path = str(dest_t)
+        if turnaround_path:
+            params["turnaround_path"] = turnaround_path
         if guide:
             params["refs"] = ref_paths
             params["description"] = params.get("description") or prompt[:2000]
@@ -810,8 +855,9 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         if wanted == "pixal3d" and (not cp["texture"] or cp.get("paint")):
             wanted = "hunyuan"  # a project default that this visual cannot use
         engine = pick_engine(wanted, texture=cp["texture"], preset=cp["preset"], paint=cp.get("paint") or "")
+        use_pbr = engine == "hunyuan" and cp["texture"] and not cp.get("paint") and not cp.get("ai_back") and pbr_ready()
         pipeline = styled(choose_pipeline(None, False, "auto", texture=cp["texture"], rig=cp["rig"], style=bool(tex_style),
-                                          paint=cp.get("paint") or "", engine=engine))
+                                          paint=cp.get("paint") or "", engine=engine, pbr=use_pbr))
         job_id = new_job_id()
         q.job_dir(job_id).mkdir(parents=True)
         params = {k: v for k, v in {

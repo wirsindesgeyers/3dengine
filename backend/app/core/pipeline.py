@@ -139,6 +139,62 @@ def _tex(p: dict, prev: Path, hist: dict) -> dict:
     return out
 
 
+def _tex_pbr(p: dict, prev: Path, hist: dict) -> dict:
+    bg = hist.get("bg_remove")
+    image = bg or hist["input"]
+    out = {
+        "mesh": str(prev),
+        "image": str(image["path"]),
+        "texture_size": int(p.get("texture_size", 2048)),
+        "resolution": int(p.get("pbr_resolution", 1024)),
+        "seed": int(p.get("seed", 1234)),
+        "flat": bool(p.get("flat", False)),
+    }
+    if p.get("pbr_backend"):
+        out["backend"] = str(p["pbr_backend"])
+    if p.get("save_moge_normal") is not None:
+        out["save_moge_normal"] = bool(p["save_moge_normal"])
+    return out
+
+
+def _tex_pbr_finish(p: dict, prev: Path, hist: dict) -> dict:
+    bg = hist.get("bg_remove")
+    image = bg or hist["input"]
+    shape = hist.get("shape_hy3d")
+    post = hist.get("postprocess") or {}
+    out = {
+        "mesh": str(prev),
+        "pbr_dir": str(Path(prev).parent),
+        "image": str(image["path"]),
+        "highpoly": str(shape["path"]) if shape and not p.get("flat") else None,
+        "transform": (post.get("data") or {}).get("transform"),
+        "texture_size": int(p.get("texture_size", 2048)),
+        "flat": bool(p.get("flat", False)),
+        "reference_projection": bool(p.get("reference_projection", True)),
+        "color_match": str(p.get("color_match") or "oklab"),
+        "feather": bool(p.get("feather", True)),
+        "moge_normal_detail": bool(p.get("moge_normal_detail", True)),
+    }
+    if p.get("reference_strength") is not None:
+        out["reference_strength"] = p["reference_strength"]
+    if p.get("turnaround_path"):
+        out["turnaround_path"] = str(p["turnaround_path"])
+    if p.get("extra_views"):
+        out["extra_views"] = p["extra_views"]
+    return out
+
+
+def _retopo(p: dict, prev: Path, hist: dict) -> dict:
+    return {
+        "input": str(prev),
+        "target_faces": int(p.get("target_faces") or 4000),
+        "engine": str(p.get("retopo_engine") or "auto"),
+        "texture_size": int(p.get("texture_size") or 2048),
+        "symmetry": bool(p.get("symmetry", False)),
+        "preserve_sharp": bool(p.get("preserve_sharp", True)),
+    }
+
+
 def _faces(p: dict, prev: Path, hist: dict) -> dict:
     """Geometric look or user multi-view: paint/project each side straight-on (workers/texture_faces)."""
     bg = hist.get("bg_remove") or {}
@@ -226,7 +282,10 @@ SHAPE = Stage("shape_hy3d", "Forma 3D", _shape)
 POST = Stage("postprocess", "Pós-processamento", _post)
 POST_FOR_TEX = Stage("postprocess", "Pós-processamento", lambda p, prev, hist: _post(p, prev, hist, defer_flat=True))
 TEX = Stage("texture_hy3d", "Textura", _tex)
+TEX_PBR = Stage("texture_pbr", "Textura PBR 3D", _tex_pbr)
+TEX_PBR_FINISH = Stage("texture_hy3d", "Frente e normal map", _tex_pbr_finish)
 RIG = Stage("rig_blender", "Esqueleto e animações", _rig)
+RETOPO = Stage("retopo_blender", "Retopologia quad", _retopo)
 STYLE = Stage("texture_style", "Estilo da textura", _style)
 CLEAN = Stage("mesh_clean", "Pedaços soltos", _clean)
 FACES = Stage("texture_faces", "Pintura por face", _faces)
@@ -251,7 +310,9 @@ PIPELINES: dict[str, Pipeline] = {
     "edit_to_3d_tex": Pipeline("edit_to_3d_tex", "Edição por IA → 3D", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX)),
     # applied to a finished job (params.source_job): reuses its image, dense mesh and decimated mesh
     "texture_existing": Pipeline("texture_existing", "Texturizar modelo pronto", (TEX,)),
+    "texture_existing_pbr": Pipeline("texture_existing_pbr", "Texturizar PBR 3D", (TEX_PBR, TEX_PBR_FINISH)),
     "rig_existing": Pipeline("rig_existing", "Criar esqueleto", (RIG,)),
+    "retopo_existing": Pipeline("retopo_existing", "Retopologia quad", (RETOPO,)),
     # retro look (PSX, pixel art) on the texture of a finished model (seed_from="unstyled")
     "style_existing": Pipeline("style_existing", "Estilo da textura", (STYLE,)),
     # loose bits off a finished model, keeping texture, skeleton and animations (seed_from="final")
@@ -259,6 +320,14 @@ PIPELINES: dict[str, Pipeline] = {
     # new triangle budget / faceted look from the dense mesh (seed_from="shape")
     "reprocess_existing": Pipeline("reprocess_existing", "Refazer malha", (POST,)),
     "reprocess_tex_existing": Pipeline("reprocess_tex_existing", "Refazer malha e textura", (POST_FOR_TEX, TEX)),
+    "reprocess_tex_existing_pbr": Pipeline("reprocess_tex_existing_pbr", "Refazer malha e textura PBR 3D",
+                                           (POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
+    # Hunyuan3D-2 shape + 3D PBR texture flow (Pixal3D venv + TRELLIS.2 shape encoder)
+    "image_to_3d_pbr": Pipeline("image_to_3d_pbr", "Imagem → 3D PBR", (BG, SHAPE, POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
+    "rgba_to_3d_pbr": Pipeline("rgba_to_3d_pbr", "Imagem recortada → 3D PBR", (SHAPE, POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
+    "text_to_3d_pbr": Pipeline("text_to_3d_pbr", "Texto → 3D PBR", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
+    "ref_to_3d_pbr": Pipeline("ref_to_3d_pbr", "Referência + texto → 3D PBR", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
+    "edit_to_3d_pbr": Pipeline("edit_to_3d_pbr", "Edição por IA → 3D PBR", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, TEX_PBR, TEX_PBR_FINISH)),
     # geometric look: a hard-surface picture from the image AI, then every side painted on its own
     "geo_to_3d": Pipeline("geo_to_3d", "Geométrico → 3D", (AI_IMAGE, BG, SHAPE, POST)),
     "geo_to_3d_tex": Pipeline("geo_to_3d_tex", "Geométrico → 3D pintado por face", (AI_IMAGE, BG, SHAPE, POST_FOR_TEX, FACES)),
@@ -280,22 +349,23 @@ PIPELINES: dict[str, Pipeline] = {
 }
 # "<id>+rig": the same pipeline with the automatic skeleton at the end
 for _id, _pipe in list(PIPELINES.items()):
-    if _id not in ("rig_existing", "style_existing", "clean_existing"):
+    if _id not in ("rig_existing", "retopo_existing", "style_existing", "clean_existing"):
         PIPELINES[f"{_id}+rig"] = Pipeline(f"{_id}+rig", f"{_pipe.label} + esqueleto", (*_pipe.stages, RIG))
 # "<id>+style": anything that paints or re-rigs a textured model re-applies the project's texture style last
 for _id, _pipe in list(PIPELINES.items()):
-    if any(k in _id for k in ("_tex", "_faces", "_p3d")) or _id.startswith(("texture_existing", "faces_existing", "rig_existing")):
+    if any(k in _id for k in ("_tex", "_pbr", "_faces", "_p3d")) or _id.startswith(("texture_existing", "faces_existing", "rig_existing")):
         PIPELINES[f"{_id}+style"] = Pipeline(f"{_id}+style", f"{_pipe.label} + estilo", (*_pipe.stages, STYLE))
 
 
 def choose_pipeline(filename: str | None, has_alpha: bool, remove_bg: str = "auto", texture: bool = False, rig: bool = False,
                     style: bool = False, guided: bool = False, paint: str = "", geo_image: bool = False,
-                    has_views: bool = False, engine: str = "hunyuan") -> str:
+                    has_views: bool = False, engine: str = "hunyuan", pbr: bool = False) -> str:
     """guided: the uploaded image is a reference the image AI redraws with the prompt.
     paint="faces": the geometric look, each side painted by the image AI; with `geo_image` the
     image AI first draws a hard-surface picture (from the upload, or from the prompt alone).
     has_views: multi-view images uploaded by the user (projected directly with zero image-AI calls).
-    engine: already resolved (core/pixal3d.resolve_engine), so "pixal3d" is only asked for what it can do."""
+    engine: already resolved (core/pixal3d.resolve_engine), so "pixal3d" is only asked for what it can do.
+    pbr: when True on the hunyuan engine with texture (and no views/faces), route to the 3D PBR pipeline."""
     if engine == "pixal3d":
         if not filename:
             base = "text_to_p3d"
@@ -320,6 +390,8 @@ def choose_pipeline(filename: str | None, has_alpha: bool, remove_bg: str = "aut
         base = f"{base}+rig" if rig else base
         return f"{base}+style" if style and texture else base
     base = ("ref_to_3d_tex" if texture else "ref_to_3d") if guided else _choose(filename, has_alpha, remove_bg, texture)
+    if pbr and texture and base.endswith("_tex"):
+        base = base.removesuffix("_tex") + "_pbr"
     base = f"{base}+rig" if rig else base
     return f"{base}+style" if style and texture else base
 

@@ -951,6 +951,18 @@ def cmd_reprocess(args) -> int:
     return _run_action(args, "reprocess", body)
 
 
+def cmd_retopo(args) -> int:
+    body: dict = {
+        "target_faces": args.faces,
+        "engine": args.engine,
+        "symmetry": bool(args.symmetry),
+        "preserve_sharp": not bool(args.no_preserve_sharp),
+    }
+    if args.texture_size is not None:
+        body["texture_size"] = args.texture_size
+    return _run_action(args, "retopo", body)
+
+
 def cmd_quality(args) -> int:
     body: dict = {"octree_resolution": DETAIL[args.detail]}
     if args.candidates is not None:
@@ -1259,6 +1271,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("tris", type=int)
     tristate(p, "flat", "faces planas / facetado")
     tristate(p, "silhouette-refine", "ajustar contorno da malha à silhueta da imagem")
+    waiting(p)
+
+    p = add("retopo", cmd_retopo, "retopologia quad (Blender QuadriFlow / Instant Meshes) + rebake PBR automático")
+    p.add_argument("job")
+    p.add_argument("--faces", type=int, default=4000, help="quantidade alvo de faces quad (200..100000)")
+    p.add_argument("--engine", choices=("auto", "quadriflow", "instant_meshes"), default="auto")
+    p.add_argument("--texture-size", type=int, choices=(1024, 2048))
+    p.add_argument("--symmetry", action="store_true", help="simetria em X no QuadriFlow")
+    p.add_argument("--no-preserve-sharp", action="store_true", help="não travar arestas vivas")
     waiting(p)
 
     p = add("quality", cmd_quality, "refaz a forma 3D com mais detalhe")

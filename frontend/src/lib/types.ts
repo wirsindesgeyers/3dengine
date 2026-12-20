@@ -266,8 +266,10 @@ export const WORKER_LABELS: Record<string, string> = {
   shape_hy3d: "Forma 3D",
   postprocess: "Ajuste da malha",
   texture_hy3d: "Pintura (textura)",
+  texture_pbr: "Textura PBR 3D",
   texture_faces: "Pintura por face",
   rig_blender: "Esqueleto",
+  retopo_blender: "Retopologia quad",
   pixal3d_gen: "Forma e cor",
   pixal3d_export: "Malha e textura",
 };
@@ -279,8 +281,10 @@ export const WORKER_ENGINES: Record<string, string> = {
   shape_hy3d: "Hunyuan3D-2mini",
   postprocess: "trimesh + pymeshlab",
   texture_hy3d: "Hunyuan3D-Paint + projeção da imagem",
+  texture_pbr: "TRELLIS.2 / Pixal3D PBR",
   texture_faces: "API de imagem, um lado por vez",
   rig_blender: "Blender",
+  retopo_blender: "Blender (QuadriFlow + Cycles)",
   pixal3d_gen: "Pixal3D",
   pixal3d_export: "Pixal3D (o-voxel)",
 };

@@ -42,7 +42,7 @@ Estúdio 3D local (GPU do usuário + Blender). Tudo o que você cria aparece ao 
 | `forma` | sem cor (impressão 3D) |
 | `geometrico` | caixas, fliperama, móveis, placas, texto: uma IA de imagem pinta lado a lado (**paga**, e redesenha a base) |
 
-- `engine`: deixe sem passar. Personagem e criatura vão para o **Pixal3D** quando instalado (melhor em rosto, cabelo, lados e costas; a frente é pintada com a própria imagem). Peça `engine="pixal3d"` para veículo e prop volumoso; `engine="hunyuan"` para objeto chapado, embalagem, texto ou plástico transparente, ou quando houver pressa.
+- `engine`: deixe sem passar. `auto` usa o pipeline híbrido único **Hunyuan3D-2 + TRELLIS.2-4B PBR** (malha reta, PBR real em 360°, frente nítida com OKLab + feathering e suporte a `turnaround` gratuito) quando instalado; sem os pesos PBR, usa Pixal3D para personagem/criatura. Peça `engine="pixal3d"` só se precisar explicitamente de geometria 3D modelada atrás (ex.: alça de escudo).
 - **Um modelo = um objeto.** Cena vira várias chamadas. Fios, correntes e bigodes finos saem errados: gere o corpo sólido e faça o resto na engine.
 - Objeto chato (bandeja, livro) sai melhor visto em 3/4 de cima; uma folha ou nota é melhor fazer como plano + textura direto na engine. Objeto pequeno e cheio de detalhe pede 8 a 12 mil triângulos.
 
@@ -64,6 +64,7 @@ O que a imagem não mostra é inventado, e a invenção muda com a semente. Nenh
 | Esqueleto do tipo errado | `rig_model(job_id, rig_type="humanoid"\|"bird"\|"quadruped"\|"serpent")` |
 | Estilo retrô | `stylize_model(job_id, preset="psx"\|"pixel"\|"lowres")` |
 | Triângulos demais ou de menos | `reprocess_model(job_id, target_tris=...)` |
+| Precisa de malha quad limpa para editar/animar | `retopo_model(job_id, target_faces=4000)` |
 | Textura fraca (só motor padrão) | `retexture_model(job_id, ...)` |
 
 Abaixo de uns 10 mil triângulos, confira cabelo e alças no Pixal3D. Cobra: peça a imagem esticada em S vista em 3/4; enrolada vira uma massa só.
@@ -94,6 +95,7 @@ No Windows: `3de <comando>` (PowerShell/cmd) ou `3de.cmd <comando>` (Git Bash); 
 3de rig <id> [--rig-type humanoid] [--no-ai-rig] [--guidance juntas.json] [--region x0,y0,x1,y1:not_arms] --wait
 3de stylize <id> psx --wait
 3de reprocess <id> 6000 --wait
+3de retopo <id> --faces 4000 --wait
 3de retexture <id> --description "..." --wait
 3de edit <id> "english instruction" --wait      # paga
 3de quality <id> --detail alto --wait           # só motor padrão

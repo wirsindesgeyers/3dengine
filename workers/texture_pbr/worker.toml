@@ -1,0 +1,9 @@
+name = "texture_pbr"
+entry = "main.py"
+external = "pixal3d"   # runs in the Pixal3D install's own venv (backend/app/core/pixal3d.py)
+inputs = ["mesh/glb", "image/rgba"]
+outputs = ["mesh/glb", "image/png"]
+ram_soft_limit_mb = 10000
+ram_hard_limit_mb = 13000
+timeout_s = 1800
+stall_timeout_s = 600

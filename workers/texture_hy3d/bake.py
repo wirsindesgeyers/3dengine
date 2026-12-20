@@ -7,6 +7,76 @@ import torch
 import torch.nn.functional as F
 
 
+DEFAULT_VIEW_WEIGHTS = (1.0, 0.75, 0.85, 0.75, 0.5, 0.35)
+
+
+@torch.no_grad()
+def bake_multiview(
+    render,
+    views,
+    elevs,
+    azims,
+    weights=DEFAULT_VIEW_WEIGHTS,
+    *,
+    bake_exp: float = 2.0,
+    kernel_size: int | None = None,
+    angle_thres: float = 80.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Blend back-projected multiview renders across the UV atlas without harsh blind spots.
+
+    Hunyuan3D's default `bake_from_multiview` uses heavy edge erosion (`render_size // 256`,
+    17 px at 2048), strongly suppresses side/top cameras ([1, 0.1, 0.5, 0.1, 0.05, 0.05],
+    exp=4), and drops any view whose texels already have >99% overlap. On curved props and
+    recessed lids that leaves vertical seams and flat vertex-inpaint bands. Here every view
+    contributes smoothly weighted by `weight * cos**bake_exp` with tighter edge erosion.
+    """
+    saved = render.bake_unreliable_kernel_size, render.bake_angle_thres
+    if kernel_size is None:
+        res = max(render.default_resolution) if isinstance(render.default_resolution, (tuple, list)) else int(render.default_resolution)
+        kernel_size = max(1, res // 1024)
+    render.bake_unreliable_kernel_size = int(kernel_size)
+    render.bake_angle_thres = float(angle_thres)
+    acc = wsum = None
+    try:
+        for view, elev, azim, wt in zip(views, elevs, azims, weights):
+            tex, cos_map, _ = render.back_project(view, elev, azim)
+            w = float(wt) * (cos_map.clamp(min=0) ** bake_exp)
+            acc = tex * w if acc is None else acc + tex * w
+            wsum = w if wsum is None else wsum + w
+    finally:
+        render.bake_unreliable_kernel_size, render.bake_angle_thres = saved
+    if acc is None or wsum is None:
+        T = render.texture_size
+        return torch.zeros(T + (3,), device=render.device), torch.zeros(T + (1,), device=render.device, dtype=torch.bool)
+    return acc / wsum.clamp(min=1e-8), wsum > 1e-8
+
+
+@torch.no_grad()
+def blend_projected_views(layers: list[tuple[torch.Tensor, torch.Tensor]]) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Seamlessly blend multiple aligned side/back projections `(rgb [T,T,3], w [T,T,1])`.
+
+    Where neighboring orthographic cameras overlap (e.g. around a cylinder at 45/135/225 deg),
+    colors mix by squared trust weight while the combined opacity uses the probabilistic union
+    `1 - prod(1 - w)`, avoiding both hard vertical seams and darkened transitions.
+    """
+    if not layers:
+        return None
+    if len(layers) == 1:
+        return layers[0][0], layers[0][1].clamp(0, 1)
+    rgb_acc = torch.zeros_like(layers[0][0])
+    w2_sum = torch.zeros_like(layers[0][1])
+    inv_alpha = torch.ones_like(layers[0][1])
+    for rgb, w in layers:
+        wc = w.clamp(0, 1)
+        w2 = wc * wc
+        rgb_acc = rgb_acc + rgb * w2
+        w2_sum = w2_sum + w2
+        inv_alpha = inv_alpha * (1.0 - wc)
+    blended_rgb = rgb_acc / w2_sum.clamp(min=1e-8)
+    blended_w = (1.0 - inv_alpha).clamp(0, 1)
+    return blended_rgb.clamp(0, 1), blended_w
+
+
 @torch.no_grad()
 def pull_push(img: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """Fill texels where `mask` is False from their known neighbourhood at growing scales.
@@ -150,3 +220,42 @@ def bake_normal_map(
         "flipped_highpoly": flipped,
     }
     return (out.clamp(0, 1).cpu().numpy() * 255 + 0.5).astype(np.uint8), stats
+
+
+def blend_highfreq_normal(
+    base_normal_u8: np.ndarray,
+    detail_rgb_t: torch.Tensor,
+    detail_weight_t: torch.Tensor,
+    *,
+    strength: float = 0.35,
+    blur_sigma: float = 3.0,
+) -> tuple[np.ndarray, dict]:
+    """Blend high-frequency camera-space micro-relief (e.g. from MoGe-2's normal estimate) into
+    a baked tangent-space OpenGL normal map (`base_normal_u8` [H,W,3]).
+
+    Extracts only the high-pass X/Y band (`n - gaussian_blur(n)`) so global camera orientation
+    differences never bend macro shading, and attenuates along grazing edges using `detail_weight_t`.
+    """
+    import cv2
+
+    base = (base_normal_u8.astype(np.float32) / 255.0) * 2.0 - 1.0
+    det = detail_rgb_t.detach().cpu().numpy().astype(np.float32) * 2.0 - 1.0
+    w = detail_weight_t.detach().cpu().numpy().astype(np.float32)
+    if w.ndim == 3:
+        w = w[..., 0]
+    if det.shape[:2] != base.shape[:2]:
+        det = cv2.resize(det, (base.shape[1], base.shape[0]), interpolation=cv2.INTER_LINEAR)
+        w = cv2.resize(w, (base.shape[1], base.shape[0]), interpolation=cv2.INTER_LINEAR)
+
+    # High-pass only on X/Y tangent perturbation; suppress flat regions and grazing edges
+    lo = cv2.GaussianBlur(det[..., :2], (0, 0), float(blur_sigma))
+    hp = np.clip(det[..., :2] - lo, -0.35, 0.35)
+    blend_w = np.clip(w, 0.0, 1.0)[..., None] * float(strength)
+    merged = base.copy()
+    merged[..., :2] = merged[..., :2] + hp * blend_w
+    merged[..., 2] = np.maximum(merged[..., 2], 0.1)
+    norm = np.linalg.norm(merged, axis=-1, keepdims=True).clip(min=1e-6)
+    merged = merged / norm
+    out_u8 = (np.clip(merged * 0.5 + 0.5, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+    applied_px = int((w > 0.15).sum())
+    return out_u8, {"applied_px": applied_px, "strength": round(float(strength), 3), "sigma": round(float(blur_sigma), 2)}

@@ -58,7 +58,7 @@ Para agentes que carregam skills (Claude Code), `3de install-skill` instala a me
 
 Depois de atualizar o código, reinicie o servidor e abra uma conversa nova no cliente: os dois só carregam o código ao iniciar. O `get_status` avisa quando o servidor no ar é mais antigo que o disco.
 
-## Ferramentas expostas (26)
+## Ferramentas expostas (27)
 
 ### Sistema, armazenamento e projetos
 - `get_status` — traz `warnings` (por exemplo, servidor rodando código antigo) e verifica servidor, GPU/VRAM, LLM, Visão, gerador de imagem, provedores com chave salva, Blender, pacote de modelos, se o Pixal3D (segundo motor) está instalado (`pixal3d.available`) e fila.
@@ -71,7 +71,7 @@ Depois de atualizar o código, reinicie o servidor e abra uma conversa nova no c
 
 ### Referências e criação
 - `fetch_reference_image` — baixa uma imagem da web, valida o formato e já devolve a imagem inline para conferência.
-- `create_model` — cria um modelo 3D (`image`: a imagem do usuário usada como é, sem redesenho e de graça, mesmo em projeto `geometrico`; referências + prompt, que redesenha com a IA de imagem paga; multivista do usuário com `views=[...]` / `{front, right, back, left, top}` sem chamadas de IA de imagem usando `2mini` × `2mv` + projeção direta por face, `visual="geometrico"` hard-surface com `sheet_paint=True` por padrão e `candidates=3` para seleção best-of-N, imagem/malha direta ou só texto). Aceita também `texture_size`, `remove_bg`, `seed`, `candidates` (1..8), `silhouette_refine` (ajusta o contorno da malha à silhueta da imagem, padrão `True`), `engine` (`auto` | `hunyuan` | `pixal3d`, ver abaixo), `pose` (`auto` | `tpose` | `apose` | `keep`, ver abaixo) e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
+- `create_model` — cria um modelo 3D (`image`: a imagem do usuário usada como é, sem redesenho e de graça, mesmo em projeto `geometrico`; referências + prompt, que redesenha com a IA de imagem paga; multivista do usuário com `views=[...]` / `{front, right, back, left, top}` sem chamadas de IA de imagem usando `2mini` × `2mv` + projeção direta por face; `turnaround` com folha de 4 vistas gratuita projetada sobre o volume PBR híbrido sem forçar modo `geometrico`; `visual="geometrico"` hard-surface com `sheet_paint=True` por padrão e `candidates=3` para seleção best-of-N, imagem/malha direta ou só texto). Aceita também `texture_size`, `remove_bg`, `seed`, `candidates` (1..8), `silhouette_refine` (ajusta o contorno da malha à silhueta da imagem, padrão `True`), `engine` (`auto` = híbrido único Hunyuan3D-2 + TRELLIS.2 PBR quando instalado | `hunyuan` | `pixal3d` opcional manual), `pose` (`auto` | `tpose` | `apose` | `keep`) e `batch`. Espera com progresso e já retorna o render 3D em 4 vistas (ou `still_running: true` se passar de `wait_timeout_s`).
 
 ### Acompanhamento e inspeção visual
 - `list_models` — lista os modelos/jobs recentes com estado, métricas e próximos passos.
@@ -92,6 +92,7 @@ Os renders de modelos com textura são feitos sem sombreado, para a cor vista se
 - `view_model` — a câmera do agente (grátis, só leitura, Blender, 5–20 s, com cache): o modelo pronto de **qualquer ângulo** (`yaw` 0 frente, 90 lado direito do modelo, 180 costas; `elev`, `zoom`, recorte `box` `[u0,v0,u1,v1]` na mesma grade 0..1 do `inspect_rig`), **em qualquer quadro de qualquer animação** (`clip` + `frame`, ou `preset="clip"` com `frames` quadros de um ciclo), com uma **pose de ossos** sua (`pose={osso: [rx,ry,rz]}` em graus, somada à animação) e com sombreado `textured`, `clay` (argila cinza: mostra forma e rasgos que a textura esconde), `weights` (mapa de calor dos pesos de **um** osso, azul 0 → vermelho 1) ou `skeleton` (ossos dentro de um corpo fantasma). Presets: `turntable` (4 ângulos), `turntable8`, `front_back`, `clip`, `weights`; ou até 16 câmeras em `views`. A resposta lista `bones` (nome, pai, posição 0..1), `clips` (nome e quadros), limites e triângulos, mais a imagem com um rótulo por quadro.
 - `stylize_model` — aplica ou remove estilo retrô (`psx`, `pixel`, `lowres`, `none`) sem refazer malha nem esqueleto.
 - `reprocess_model` — altera orçamento de triângulos (`target_tris`), modo facetado (`flat`) e refino de silhueta (`silhouette_refine`) a partir da malha densa (modelos do Pixal3D são gerados de novo com a mesma imagem e semente).
+- `retopo_model` — converte uma malha triangulada em malha quad limpa (Blender QuadriFlow / Instant Meshes opcional) e reassa `baseColor`, `metallicRoughness` e `normal` via Cycles automaticamente.
 - `regenerate_model` — gera nova semente (`variation`) ou mais detalhe de forma (`quality`), aceitando opcionalmente `candidates` (1..8) para seleção automática best-of-N (consenso + detectores geométricos + silhueta). `engine` refaz no outro motor; `count` (1..4, só `variation`) faz várias sementes e devolve a folha de comparação; `rig=False` deixa o esqueleto de fora das candidatas.
 
 ### Exportação e ciclo de vida

@@ -14,12 +14,20 @@ import { Seg, Toggle } from "../projects/ProjectDialog";
 import AnimBar from "./AnimBar";
 import { playhead, useAnim } from "./anim";
 import { DetailsButton, ExportMenu } from "./Details";
+import { buildPbrInspectorMaterial, type PbrChannel } from "./pbrInspector";
 
 const MODES: { value: ViewMode; label: string; title: string }[] = [
-  { value: "shaded", label: "Textura", title: "Cores e textura do modelo" },
+  { value: "shaded", label: "Textura", title: "Cores e iluminação PBR do modelo" },
   { value: "clay", label: "Clay", title: "Só a forma, em argila" },
-  { value: "wireframe", label: "Wire", title: "Malha de triângulos" },
+  { value: "wireframe", label: "Wire", title: "Malha de triângulos / quads" },
   { value: "normals", label: "Normais", title: "Direção das superfícies" },
+];
+
+const PBR_CHANNELS: { value: PbrChannel; label: string; title: string }[] = [
+  { value: "albedo", label: "Albedo", title: "Cor base pura (sem luz/sombra)" },
+  { value: "ao", label: "AO", title: "Oclusão ambiente (canal R do ORM)" },
+  { value: "roughness", label: "Roughness", title: "Rugosidade (canal G do ORM)" },
+  { value: "metallic", label: "Metallic", title: "Metalicidade (canal B do ORM)" },
 ];
 
 const BACKDROPS: Record<Backdrop, { bg: string; cell: string; section: string; label: string }> = {
@@ -73,6 +81,10 @@ export default function Viewport() {
   const rigged = !!job && isRigged(job);
   const [fitKey, setFitKey] = useState(0);
   const [showSource, setShowSource] = useState(true);
+  const [pbrOpen, setPbrOpen] = useState(false);
+  const pbrRef = useRef<HTMLDivElement>(null);
+  useDismiss(pbrRef, pbrOpen, () => setPbrOpen(false));
+  const activePbr = PBR_CHANNELS.find((c) => c.value === viewMode) ?? null;
 
   // --- GPU yield: snapshot the canvas, then unmount it (frees the WebGL context + its VRAM) ---
   const [override, setOverride] = useState(false);
@@ -115,6 +127,38 @@ export default function Viewport() {
             </button>
           ))}
         </div>}
+        {url && (
+          <div className="pbr-wrap" ref={pbrRef}>
+            <button
+              className="btn sm glass"
+              aria-pressed={!!activePbr}
+              aria-expanded={pbrOpen}
+              onClick={() => setPbrOpen((o) => !o)}
+              title="Inspecionar canais PBR (Albedo, AO, Roughness, Metallic)"
+            >
+              {activePbr ? `PBR: ${activePbr.label}` : "PBR"}
+            </button>
+            {pbrOpen && (
+              <div className="menu pbr-menu" role="menu" aria-label="Canais PBR">
+                {PBR_CHANNELS.map((ch) => (
+                  <button
+                    key={ch.value}
+                    role="menuitemradio"
+                    aria-checked={viewMode === ch.value}
+                    title={ch.title}
+                    onClick={() => {
+                      setViewMode(ch.value);
+                      setPbrOpen(false);
+                    }}
+                  >
+                    <b>{ch.label}</b>
+                    <span className="hint">{ch.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <div className="spacer" />
         <div className="seg glass" role="group" aria-label="Fundo">
           {(Object.keys(BACKDROPS) as Backdrop[]).map((b) => (
@@ -314,14 +358,29 @@ function Model({ url, mode, clip, skeleton, onReady }: { url: string; mode: View
   }, [root, bounds]);
 
   useEffect(() => {
+    const disposables: { mats: THREE.Material[]; texs: THREE.Texture[] } = { mats: [], texs: [] };
+    const isPbr = mode === "albedo" || mode === "ao" || mode === "roughness" || mode === "metallic";
     root.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
       if (!mesh.userData.original) mesh.userData.original = mesh.material;
       const original = mesh.userData.original as THREE.Material;
-      mesh.material = mode === "shaded" ? (hasLook(original) ? original : materials.fallback) : materials[mode];
+      if (mode === "shaded") {
+        mesh.material = hasLook(original) ? original : materials.fallback;
+      } else if (isPbr) {
+        const built = buildPbrInspectorMaterial(original, mode);
+        mesh.material = built.material;
+        disposables.mats.push(built.material);
+        disposables.texs.push(...built.extraTextures);
+      } else {
+        mesh.material = materials[mode];
+      }
     });
     invalidate();
+    return () => {
+      disposables.mats.forEach((m) => m.dispose());
+      disposables.texs.forEach((t) => t.dispose());
+    };
   }, [root, mode, materials, invalidate]);
 
   // animation: play the chosen clip, rest pose otherwise. Pause, speed, loop and seeking come

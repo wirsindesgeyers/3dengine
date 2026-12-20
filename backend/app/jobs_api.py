@@ -465,6 +465,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         views: list[UploadFile] | None = File(None),
         view_labels: str | None = Form(None),
         turnaround: UploadFile | None = File(None),
+        metallic_max: float | None = Form(None),
     ) -> dict:
         """guide=true: `file` (and up to 3 more `refs`) are reference pictures; the image AI draws
         a clean front view from them and `prompt`, and that picture becomes the 3D model.
@@ -564,6 +565,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             raise HTTPException(422, f"rig_type deve ser um de {', '.join(live_rig_types())}")
         if reference_strength is not None and not (0 <= reference_strength <= 1):
             raise HTTPException(422, "reference_strength deve estar entre 0 e 1")
+        if metallic_max is not None and not (0 <= metallic_max <= 1):
+            raise HTTPException(422, "metallic_max deve estar entre 0 e 1")
         if reference_colors not in (None, "", "original", "delit"):
             raise HTTPException(422, "reference_colors deve ser original ou delit")
         box = parse_box(focus_box)
@@ -646,6 +649,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         }
         if tex_style:
             params["texture_style"] = tex_style
+        if metallic_max is not None:
+            params["metallic_max"] = float(metallic_max)
         if prompt:
             params.update(prompt=prompt[:2000], style=(style or "").strip()[:300] or None)
         turnaround_path: str | None = None
@@ -1153,9 +1158,14 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         src = get_done(job_id)
         metrics = (src.get("result") or {}).get("metrics") or {}
         body_map = file_of(rig_report.rig_view_url(src, "body_map"))
+        side_map = file_of(rig_report.rig_view_url(src, "side_map"))
         if not metrics.get("joints") or body_map is None:
             raise HTTPException(409, "este modelo não tem esqueleto com mapa do corpo: faça o rig antes")
-        png = rig_report.draw_skeleton(body_map.read_bytes(), rig_report.joints_uv(metrics))
+        png = rig_report.draw_skeleton(
+            body_map.read_bytes(),
+            rig_report.joints_uv(metrics),
+            side_png=side_map.read_bytes() if side_map is not None else None,
+        )
         return Response(png, media_type="image/png")
 
     @app.get("/api/jobs/{job_id}/export/{fmt}")

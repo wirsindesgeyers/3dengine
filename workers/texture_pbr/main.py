@@ -40,6 +40,25 @@ TRELLIS2_TEX_DEC_REL = Path("models") / "trellis2_tex" / "tex_dec_next_dc_f16c32
 RESOLUTION_LADDER = (1024, 896, 768, 640, 512)
 AUTO_MAX_TOKENS_8GB = 11_500
 AUTO_MAX_TOKENS_BIG = 32_000
+# Conservative lower bound of surface tokens per unit area in the [-0.5, 0.5]^3 cube:
+# measured on 10 props at res=1024 -> tok/area = 4,352..5,907 (theoretical floor = (res/16)^2 = 4,096).
+# Factor 1.08 avoids false downsteps while skipping wasted dual_grid(1024) calls on dense meshes.
+TOKEN_AREA_FACTOR = 1.08
+
+
+def estimate_tokens_from_area(area: float, resolution: int, factor: float = TOKEN_AREA_FACTOR) -> int:
+    """Cheap O(F) lower-bound estimate of active surface tokens before running `dual_grid`."""
+    side = max(1, resolution >> 4)
+    return int(max(0.0, area) * (side * side) * factor)
+
+
+def choose_start_resolution(requested: int, area: float, max_tokens: int) -> int:
+    """Pick the highest rung whose conservative area-based token estimate fits under `max_tokens`."""
+    candidates = [r for r in RESOLUTION_LADDER if r <= requested] or [RESOLUTION_LADDER[-1]]
+    for res in candidates:
+        if estimate_tokens_from_area(area, res) <= max_tokens:
+            return res
+    return candidates[-1]
 TRELLIS2_DEFAULT_NORM = {
     "shape": {
         "mean": [
@@ -390,7 +409,13 @@ def main(ctx: StageContext) -> dict:
         keys = (c[:, 0] * side + c[:, 1]) * side + c[:, 2]
         return int(torch.unique(keys).shape[0])
 
-    resolution = req_res
+    resolution = choose_start_resolution(req_res, float(solid.area), max_tokens)
+    if resolution < req_res:
+        est_pre = estimate_tokens_from_area(float(solid.area), req_res)
+        ctx.log(
+            f"PBR: pré-estimativa por área pulou {req_res} -> {resolution} "
+            f"(~{est_pre:,}+ tokens estimados, limite {max_tokens:,})"
+        )
     fine, dual, intersected = hi3d.dual_grid(v_solid, f_solid, resolution)
     fine = fine.int()
     est_tok = _count_tokens(fine, resolution)

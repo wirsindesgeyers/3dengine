@@ -139,6 +139,7 @@ CREATE_JOB_PARAM_TO_MCP: dict[str, str] = {
     "project_id": "project",
     "texture_style": "texture_style",
     "paint": "visual",
+    "metallic_max": "metallic_max",
 }
 
 EXCLUDED_CREATE_JOB_PARAMS: dict[str, str] = {

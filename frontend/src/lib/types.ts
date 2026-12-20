@@ -198,7 +198,7 @@ export type ServerEvent =
   | ({ type: "progress"; job_id: string } & Progress)
   | ({ type: "telemetry" } & Telemetry);
 
-export type ViewMode = "shaded" | "clay" | "wireframe" | "normals";
+export type ViewMode = "shaded" | "albedo" | "ao" | "roughness" | "metallic" | "clay" | "wireframe" | "normals";
 export type Backdrop = "dark" | "neutral" | "light";
 
 export interface ProviderKeyEntry {

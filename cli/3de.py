@@ -703,6 +703,8 @@ def cmd_create(args) -> int:
         fields["candidates"] = args.candidates
     if args.silhouette_refine is not None:
         fields["silhouette_refine"] = args.silhouette_refine
+    if args.metallic_max is not None:
+        fields["metallic_max"] = args.metallic_max
     if getattr(args, "pose", None):
         fields["pose"] = args.pose
         if args.pose in ("tpose", "apose") and direct:
@@ -1171,6 +1173,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--save-to", help="pasta para salvar a imagem baixada de uma URL")
     p.add_argument("--rig-type", choices=RIG_TYPES, help="tipo de esqueleto: auto, humanoid, bird (ave/galinha), quadruped, serpent (cobra/minhoca, sem patas)")
     p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8; padrão 3 no geometrico, 1 nos outros)")
+    p.add_argument("--metallic-max", type=float, help="teto opcional para o canal metálico PBR (0..1, ex.: 0.25 para criaturas orgânicas escuras/úmidas)")
     tristate(p, "ai-rig", "camada de IA de visão no rigging (padrão: ligada quando configurada)")
     tristate(p, "ai-back", "costas desenhadas pela IA de imagem (paga)")
     tristate(p, "sheet-paint", "folha única como textura no modo geometrico (padrão: ligada)")

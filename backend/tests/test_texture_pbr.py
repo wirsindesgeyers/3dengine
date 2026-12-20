@@ -119,3 +119,49 @@ def test_choose_resolution_steps_down_until_under_token_cap():
     assert fn(1024, lambda r: counts[r], 13_500) == (896, 3_200_000, 12_800)
     assert fn(1024, lambda r: counts[r], 20_000) == (1024, 4_200_000, 16_500)
     assert fn(1024, lambda r: counts[r], 1_000) == (512, 1_000_000, 4_000)
+
+
+def test_pre_estimate_skips_only_obviously_over_budget_1024():
+    src = (ROOT / "workers" / "texture_pbr" / "main.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    wanted = [
+        n for n in tree.body
+        if isinstance(n, ast.Assign) and any(getattr(t, "id", None) in ("RESOLUTION_LADDER", "TOKEN_AREA_FACTOR") for t in n.targets)
+    ]
+    wanted += [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("estimate_tokens_from_area", "choose_start_resolution")]
+    ns: dict = {}
+    exec(compile(ast.Module(body=wanted, type_ignores=[]), "<texture_pbr>", "exec"), ns)
+    pick = ns["choose_start_resolution"]
+
+    # Measured bench props at 11,500 token cap
+    assert pick(1024, 1.135, 11_500) == 1024   # gas pump (real 5,154)
+    assert pick(1024, 2.363, 11_500) == 1024   # coffee grinder (real 11,207)
+    assert pick(1024, 3.420, 11_500) == 768    # wooden chest (real bench ran at 768 / 8,705 tok!)
+    assert pick(1024, 3.075, 11_500) == 896    # retro radio (real bench ran at 896 / 10,834 tok!)
+    assert pick(1024, 3.208, 11_500) == 896    # backpack (skips 1024; exact dual_grid confirms 768 if >11.5k)
+    assert pick(1024, 9.0, 11_500) == 512      # huge surface clamps safely to floor
+
+
+def test_draw_skeleton_renders_three_panel_sheet():
+    import io
+
+    from PIL import Image
+
+    from app import rig_report
+
+    def png(size, color):
+        im = Image.new("RGB", size, color)
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return buf.getvalue()
+
+    front = png((200, 200), (40, 50, 60))
+    side = png((200, 200), (60, 40, 50))
+    uv = {"hips": {"u": 0.5, "uy": 0.45, "v": 0.55}, "neck": {"u": 0.5, "uy": 0.5, "v": 0.25}}
+    out_with_side = rig_report.draw_skeleton(front, uv, side_png=side)
+    with Image.open(io.BytesIO(out_with_side)) as im:
+        assert im.width == 200 * 3 + 8 and im.height == 200
+    # Legacy rigs without side_map.png still get the 3-panel sheet using `uy`
+    out_no_side = rig_report.draw_skeleton(front, uv, side_png=None)
+    with Image.open(io.BytesIO(out_no_side)) as im:
+        assert im.width == 200 * 3 + 8 and im.height == 200

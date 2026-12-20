@@ -458,8 +458,14 @@ def run_finish_inline(
     albedo_img.save(buf, format="JPEG", quality=92)
     mr_out_img = None
     ao_stats = None
+    metallic_max_raw = p.get("metallic_max")
+    metallic_cap = None
+    if metallic_max_raw is not None:
+        metallic_cap = max(0.0, min(1.0, float(metallic_max_raw)))
     if mr_img is not None:
         mr_arr = np.asarray(mr_img, np.uint8).copy()
+        if metallic_cap is not None and metallic_cap < 0.999:
+            mr_arr[..., 2] = np.minimum(mr_arr[..., 2], int(round(metallic_cap * 255.0)))
         try:
             t_ao = time.perf_counter()
             ao_u8, ao_stats = bake_ambient_occlusion(
@@ -523,6 +529,9 @@ def run_finish_inline(
         res["ao_mean"] = round(float(cov_px[:, 0].mean()), 4)
         res["roughness_mean"] = round(float(cov_px[:, 1].mean()), 4)
         res["metallic_mean"] = round(float(cov_px[:, 2].mean()), 4)
+        if metallic_cap is not None and metallic_cap < 0.999:
+            res["metallic_max"] = round(metallic_cap, 3)
+            res["metallic_clamped"] = True
     if ao_stats:
         res["ao_bake"] = ao_stats
     return res

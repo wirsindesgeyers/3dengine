@@ -169,6 +169,8 @@ def _tex_pbr(p: dict, prev: Path, hist: dict) -> dict:
         out["turnaround_path"] = str(p["turnaround_path"])
     if p.get("extra_views"):
         out["extra_views"] = p["extra_views"]
+    if p.get("metallic_max") is not None:
+        out["metallic_max"] = float(p["metallic_max"])
     return out
 
 
@@ -196,6 +198,8 @@ def _tex_pbr_finish(p: dict, prev: Path, hist: dict) -> dict:
         out["turnaround_path"] = str(p["turnaround_path"])
     if p.get("extra_views"):
         out["extra_views"] = p["extra_views"]
+    if p.get("metallic_max") is not None:
+        out["metallic_max"] = float(p["metallic_max"])
     return out
 
 

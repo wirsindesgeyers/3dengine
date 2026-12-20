@@ -437,6 +437,13 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
 .vp-toolbar .icon-btn.glass { color: var(--text-2); }
 .vp-toolbar .btn.glass { color: var(--text-2); border-radius: 8px; }
 .vp-toolbar .btn.glass[aria-pressed="true"] { color: var(--text); }
+.pbr-wrap { position: relative; }
+.pbr-menu { top: calc(100% + 6px); left: 0; width: 220px; padding: 6px; display: grid; gap: 2px; transform-origin: top left; }
+.pbr-menu button { display: grid; gap: 1px; text-align: left; padding: 6px 8px; border-radius: 7px; color: var(--text-2); }
+.pbr-menu button:hover { background: var(--hover); color: var(--text); }
+.pbr-menu button[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); }
+.pbr-menu b { font-size: 12px; font-weight: 500; }
+.pbr-menu .hint { font-size: 11px; }
 .swatch { display: block; width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.2); }
 .sw-dark { background: #111112; }
 .sw-neutral { background: #4a4a4d; }
@@ -527,7 +534,7 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
 .anim-name[aria-expanded="true"] svg { transform: rotate(180deg); }
 .anim-name:hover { background: var(--hover); }
 .anim-time { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 90px; padding: 0 6px; }
-.anim-frame { font-size: 11px; color: var(--muted); min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; }
+.anim-frame { font-size: 11px; color: var(--muted); min-width: 82px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .scrubber {
   --p: 0;
   flex: 1; min-width: 48px; height: 20px; display: flex; align-items: center; cursor: pointer; touch-action: none;

@@ -6,7 +6,7 @@ import { IconBone, IconChevron, IconPause, IconPlay, IconRepeat, IconStepBack, I
 import { useDismiss } from "../../ui/useDismiss";
 import { FPS, playhead, useAnim } from "./anim";
 
-const SPEEDS = [0.25, 0.5, 1] as const;
+const SPEEDS = [0.25, 0.5, 1, 1.5, 2] as const;
 const fmtSpeed = (s: number) => `${String(s).replace(".", ",")}×`;
 
 /** Animation player at the bottom of the viewport: pick a clip from a grouped list, then
@@ -39,10 +39,14 @@ export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
     const t = Math.min(playhead.duration, Math.max(0, Math.round(playhead.time * FPS + frames) / FPS));
     playhead.seek?.(t);
   };
+  const restart = () => {
+    playhead.seek?.(0);
+    setPlaying(true);
+  };
 
-  // Space plays/pauses, arrows step a frame, Esc closes the list (not while typing)
-  const keys = useRef({ togglePlay, step, clip, listOpen });
-  keys.current = { togglePlay, step, clip, listOpen };
+  // Space plays/pauses, arrows step a frame, R restarts, L toggles loop, Esc closes the list
+  const keys = useRef({ togglePlay, step, restart, setLoop, loop, clip, listOpen });
+  keys.current = { togglePlay, step, restart, setLoop, loop, clip, listOpen };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input:not([type=range]), textarea, select, [contenteditable]")) return;
@@ -55,6 +59,12 @@ export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
       } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
         k.step(e.key === "ArrowLeft" ? -1 : 1);
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        k.restart();
+      } else if (e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        k.setLoop(!k.loop);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -76,6 +86,9 @@ export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
             </button>
             <Timeline />
             <div className="anim-step">
+              <button className="icon-btn sm" onClick={restart} aria-label="Voltar ao início" title="Reiniciar  R">
+                <span style={{ fontSize: 11, fontWeight: 600 }}>0</span>
+              </button>
               <button className="icon-btn sm" onClick={() => step(-1)} aria-label="Quadro anterior" title="Quadro anterior  ←">
                 <IconStepBack size={13} />
               </button>
@@ -169,7 +182,8 @@ function Timeline() {
         el.style.setProperty("--p", String(pct));
         el.setAttribute("aria-valuemax", String(playhead.duration));
         el.setAttribute("aria-valuenow", String(playhead.time));
-        const text = `${frame} / ${total}`;
+        const sec = playhead.time.toFixed(1).replace(".", ",");
+        const text = `${frame}/${total} · ${sec}s`;
         if (text !== last && label.current) label.current.textContent = last = text;
       }
       raf = requestAnimationFrame(tick);

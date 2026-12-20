@@ -1212,6 +1212,7 @@ def create_mcp_server(
         texture_style: Annotated[TextureStyleName | None, Field(description="Retro texture filter: none | psx | pixel | lowres.")] = None,
         no_texture: Annotated[bool, Field(description="Generate untextured shape geometry only.")] = False,
         texture_size: Annotated[Literal[1024, 2048] | None, Field(description="Override texture resolution (1024 or 2048).")] = None,
+        metallic_max: Annotated[float | None, Field(ge=0.0, le=1.0, description="Optional cap on PBR metallic channel (0..1, e.g. 0.25 for dark/wet organic creatures that look overly metallic).")] = None,
         remove_bg: Annotated[RemoveBgMode | None, Field(description="Background removal mode: auto | always | never (for cutouts).")] = None,
         seed: Annotated[int | None, Field(ge=0, description="Deterministic random seed for shape/texture generation.")] = None,
         candidates: Annotated[int | None, Field(ge=1, le=8, description="Best-of-N 3D shape seeds to generate and rank by consensus, silhouette IoU, and defect checks (1-8; default 3 in `geometrico`, 1 otherwise).")] = None,
@@ -1375,6 +1376,8 @@ def create_mcp_server(
             fields["texture"] = False
         if texture_size is not None:
             fields["texture_size"] = texture_size
+        if metallic_max is not None:
+            fields["metallic_max"] = metallic_max
         if texture_style is not None:
             fields["texture_style"] = None if texture_style == "none" else texture_style
         if remove_bg is not None:
@@ -1535,8 +1538,8 @@ def create_mcp_server(
         blocks: list[Any] = [json.dumps(report, ensure_ascii=False, indent=2)]
         try:
             raw, _ = await backend.bytes_req(f"/api/jobs/{job_id}/rig/skeleton")
-            blocks += ["Skeleton on the model (0..1 grid; green = bones, red = joints with their names)",
-                       Image(data=_to_png_bytes(raw), format="png")]
+            blocks += ["Skeleton sheet: FRONT (u, v) | SIDE (uy: front->back, v) | BACK (1-u, v) (0..1 grid; green = bones, red = joints)",
+                       Image(data=_to_png_bytes(raw, max_side=2048), format="png")]
         except ToolError as e:
             blocks.append(f"(skeleton picture unavailable: {e})")
         poses_url = rig_report.rig_view_url(job, "poses")

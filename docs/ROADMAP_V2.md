@@ -15,8 +15,8 @@ Objetivo: evoluir o 3dengine por baixo dos panos ao longo das próximas 1–3 se
 
 | ID | Entrega | Impacto | Esforço | Status |
 |---|---|---|---|---|
-| Q1 | **Estimativa rápida pré-`dual_grid` em `workers/texture_pbr/main.py`** — evitar o 1º `dual_grid(1024)` descartado quando a malha já vai descer para `896`/`768` | Menos segundos em props densos, menor pico de RAM/VRAM | P | ⬜ |
-| Q2 | **Controle opcional de `metallic` para orgânicos** (`metallic_max` / modo `organic` em `texture_pbr/finish.py`) — evita criaturas escuras/úmidas saírem com `metallic_mean ~0.80` | Realismo imediato em monstros/criaturas sem apagar metal real em armaduras/robôs | P | ⬜ |
+| Q1 | **Estimativa rápida pré-`dual_grid` em `workers/texture_pbr/main.py`** — evitar o 1º `dual_grid(1024)` descartado quando a malha já vai descer para `896`/`768` | Menos segundos em props densos, menor pico de RAM/VRAM | P | ✅ |
+| Q2 | **Controle opcional de `metallic` para orgânicos** (`metallic_max` em `texture_pbr/finish.py`, API, MCP e CLI) — evita criaturas escuras/úmidas saírem com `metallic_mean ~0.80` | Realismo imediato em monstros/criaturas sem apagar metal real em armaduras/robôs | P | ✅ |
 | Q3 | **Close de rosto dedicado** — render/reprojeção dedicada da região da cabeça para personagens pequenos | Olhos e expressão bem mais nítidos sem subir todo o atlas | M | ⬜ |
 | Q4 | **Simetria opcional (forma e textura)** — espelhamento controlado no eixo X para personagens/props simétricos | Elimina assimetrias acidentais de difusão | M | ⬜ |
 | Q5 | **Retoque localizado de textura (inpaint UV)** — pintar máscara no viewer ou passar `box` para reprojetar só uma região sem refazer o modelo inteiro | Iteração cirúrgica em segundos | G | ⬜ |
@@ -30,7 +30,7 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 
 | ID | Entrega | Impacto | Esforço | Status |
 |---|---|---|---|---|
-| R1 | **`inspect_rig` multivista (`frente + lateral + costas`) com grade `0..1`** — hoje só mostra a frente; a profundidade `uy` é chute no escuro | Agente passa a corrigir `u`, `v` **e `uy`** com precisão real, de graça | M | ⬜ |
+| R1 | **`inspect_rig` multivista (`frente + lateral + costas`) com grade `0..1`** — `side_map.png` salvo pelo Blender + folha 3 painéis em `rig_report.py` (funciona também em rigs antigos) | Agente passa a corrigir `u`, `v` **e `uy`** com precisão real, de graça | M | ✅ |
 | R2 | **Loop assistido de rig (`rig_audit` / protocolo nas skills)** — score automático + checklist visual que guia o agente a propor `guidance` e re-testar com a mesma câmera | Muito menos rigs tortos na 1ª entrega | M | ⬜ |
 | R3 | **Mais arquétipos de esqueleto** — ex.: `winged_humanoid` (anjo/gárgula), `arachnid`/`insect` (6–8 patas), `floating` (fantasma/drone) | Abre o sistema para chefes, inimigos e criaturas não-padrão | G | ⬜ |
 | R4 | **Sockets / pontos de encaixe automáticos** (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`) exportados como empties/attachments | Equipar espada, escudo, chapéu e mochila direto na engine | M | ⬜ |
@@ -55,8 +55,8 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 | ID | Entrega | Impacto | Esforço | Status |
 |---|---|---|---|---|
 | U1 | **Comparador lado a lado sincronizado** — dois modelos/versões com câmera espelhada (útil para sementes, antes/depois do `retopo`, PBR vs legado) | Decisão visual instantânea na web UI | M | ⬜ |
-| U2 | **Timeline de animação no viewport** — play/pause, scrubber quadro a quadro, velocidade (`0.25×`–`2×`), loop, troca rápida de clip e fundo | Revisar animações como num viewer profissional | M | ⬜ |
-| U3 | **Inspetor de canais PBR e topologia** — alternar visualização `Final | Albedo | AO | Roughness | Metallic | Normal | Wireframe | Clay` direto no 3D | Diagnóstico visual imediato (ex.: pegar `metallic` alto ou UV esticado) | M | ⬜ |
+| U2 | **Timeline de animação no viewport** — play/pause, scrubber, velocidades `0.25×`–`2×`, reiniciar (`R`), loop (`L`), frame/tempo em segundos | Revisar animações como num viewer profissional | M | ✅ |
+| U3 | **Inspetor de canais PBR e wireframe** — dropdown `PBR` (`Albedo | AO | Roughness | Metallic`) via `CanvasTexture` + `Textura | Clay | Wire | Normais` | Diagnóstico visual imediato (ex.: pegar `metallic` alto ou UV esticado) | M | ✅ |
 | U4 | **Organização da biblioteca** — favoritos (`starred`), `tags`, busca, filtros (rigado, retopo, PBR, estilo) e ações em lote | Essencial quando o projeto cresce para 50–200 assets | P | ⬜ |
 | U5 | **Painel de job em tempo real mais rico** — etapas claras, VRAM de pico, ETA calibrado pelo histórico local e resumo visual do que mudou entre versões | Sensação de estúdio rápido e previsível | P | ⬜ |
 
@@ -87,4 +87,5 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 
 | Data | Commit | Itens | Resumo |
 |---|---|---|---|
-| 2026-12-20 | *(este commit)* | Setup | Branch `v2-studio` criada a partir de `main` (`4619dbf`, PR #8) e roadmap inicial registrado. |
+| 2026-12-20 | `d937403` | Setup | Branch `v2-studio` criada a partir de `main` (`4619dbf`, PR #8) e roadmap inicial registrado. |
+| 2026-12-20 | *(este commit)* | Onda 1 (`Q1`, `Q2`, `R1`, `U2`, `U3`) | Pré-estimativa `dual_grid` por área (calibrada em 10 props), `metallic_max` opcional (API/MCP/CLI/worker), `inspect_rig` 3 vistas (`FRONT | SIDE | BACK` + `side_map.png`), inspetor de canais PBR no viewport (`Albedo/AO/Roughness/Metallic`) e timeline com `1.5×`/`2×`, `R`, `L` e segundos. |

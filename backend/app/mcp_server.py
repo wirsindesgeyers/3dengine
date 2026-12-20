@@ -71,39 +71,37 @@ ExportFormatName = Literal["glb", "roblox", "godot", "fbx_lod", "unreal", "fbx",
 # MCP clients cut long server instructions (Claude Code at 4096 characters): keep this under
 # INSTRUCTIONS_LIMIT, most important first. Details belong in tool and parameter descriptions.
 INSTRUCTIONS_LIMIT = 4000
-SERVER_INSTRUCTIONS = """3dengine turns a picture or a description into a game-ready 3D model on the user's own GPU.
-Everything you make appears live in the user's library and web app.
-Playbooks (follow links step by step): call `read_skill` or read `3dengine://skill/3dengine` (+ `3dengine-texture`, `3dengine-retopo`, `3dengine-rigging`, `3dengine-animation`, `3dengine-workbench`).
+SERVER_INSTRUCTIONS = """3dengine turns a picture or description into a game-ready 3D model on the user's GPU (live in the web app).
+Playbooks (follow links): call `read_skill` or read `3dengine://skill/3dengine` (+ `3dengine-texture`, `3dengine-retopo`, `3dengine-rigging`, `3dengine-animation`, `3dengine-workbench`, `3dengine-game-pack`).
 
-1. FIRST call `get_status`. Report any `warnings` (e.g. stale server code, missing PBR weights, updates).
+1. FIRST call `get_status`. Report any `warnings` (stale code, missing PBR weights, updates).
 
-2. PICK THE ROUTE FROM WHAT YOU HAVE
-A) Picture of the thing itself (path, URL): `create_model(image=...)`. Background removed locally, nothing redrawn, free.
-B) Several angles of the SAME object: `views=[...]` (free).
-C) Free 4-panel turnaround sheet on the hybrid PBR volume: `create_model(image=..., turnaround=...)` (no paid AI).
-D) Need to redraw (other pose, remove a part, mix refs) or text only: `reference_images` + `prompt`, or `prompt` alone. Image AI DRAWS A NEW PICTURE: PAID. Ask the user first.
-No file path for an attached picture? Ask for it; never substitute text for the picture.
+2. CREATE (`create_model`, or `create_batch` for consistent text-to-3D kits up to 30 items):
+A) Picture as-is (path/URL): `create_model(image=...)` (free, background removed locally).
+B) Multiple angles of SAME object: `views=[...]` (free).
+C) Free 4-panel turnaround on hybrid PBR: `create_model(image=..., turnaround=...)`.
+D) Redraw (other pose, mix refs) or text only: `reference_images` + `prompt` (PAID; ask first).
+No path for an attached picture? Ask for it; never replace it with text.
 
-3. LOOK AT THE PICTURE, THEN SET
-- `kind`: `character` / `creature` for living things; `object` otherwise.
-- `rig=True` only for a whole standing body with arms clear of the torso (T-pose best, A-pose ok). Arms touching the torso tear shoulders: warn and offer `pose='tpose'` (PAID redraw; ask first).
-- `visual`: `jogo` (default, 10k tris, 1K), `realista` (hero, 20k, 2K), `psx`/`pixel`/`lowpoly` (retro only), `forma` (untextured, print3d), `geometrico` (boxy props/panels/text; PAID AI paints sides).
-- `engine`: leave unset (`auto`). With PBR weights installed, `auto` runs the unified hybrid engine: Hunyuan3D-2 upright shape + TRELLIS.2-4B INT8 3D PBR (360° albedo/roughness/metallic/AO ORM, OKLab + feathered front photo). Pass `engine="pixal3d"` only when you explicitly need Pixal3D to sculpt 3D back parts.
-- One object per model. Thin wires/chains/whiskers come out wrong.
+3. PARAMETERS (save project defaults + persistent `rules` via `create_project`/`update_project`):
+- `kind`: `character`/`creature` (living) or `object`. `rig_type`: `auto|humanoid|bird|quadruped|serpent|floating|winged_humanoid|arachnid`.
+- `rig=True` only for standing bodies with arms clear of torso (T-pose best). Arms touching torso tear shoulders: warn and offer `pose='tpose'` (PAID; ask first).
+- `visual`: `jogo` (default, 10k, 1K), `realista` (20k, 2K), `psx`/`pixel`/`lowpoly`, `forma` (print3d), `geometrico` (boxy props/text; PAID).
+- `engine`: leave unset (`auto`) = hybrid Hunyuan3D-2 + TRELLIS.2-4B INT8 PBR (360° ORM+AO). `pixal3d` only if sculpted 3D back is needed.
+- Free PBR tuning: `metallic_max=0.25` (organic creatures), `symmetry_x=True`, `face_closeup=True`, `style_from=<anchor_job_id>` + `style_strength` (OKLab palette DNA, zero LoRA).
 
-4. ALWAYS INSPECT (`create_model`/`wait_job`/`inspect_model`, then `view_model`).
-Compare every view (front, side, back) honestly against the base image.
-- Made-up or deformed part: `regenerate_model(job_id, count=3, rig=False)`, pick from the sheet, then `rig_model` the winner.
-- Floating bits: `clean_model`. Retro look: `stylize_model`. Polycount: `reprocess_model`.
-- Clean quad mesh (for DCC editing or better deformation before rigging): `retopo_model(job_id, target_faces=4000)`.
-- Skeleton QA: read `rig_findings` -> `inspect_rig` -> fix joints free with `rig_model(guidance={'joints': ...})`; verify motion via `view_model(preset='clip', clip='Walk')` / `shading='weights'`; fix skin pull with `regions`.
-- `retexture_model` and `mode="quality"` apply to the Hunyuan/hybrid engine only.
+4. QUALITY LOOP (always close the loop):
+- Run `verify_asset(job_id, target)` (deterministic QA across scale, PBR, topology, rig/feet, sockets + `project_rules` + `suggested_calls`) AND check `inspect_model`/`view_model` (front, side, back).
+- Fix targeted issues: `clean_model` (floaters), `retexture_model` (back/ORM), `retopo_model` (quads), `regenerate_model(count=3, rig=False)` (bad shape), `stylize_model` (retro), `reprocess_model` (polycount).
+- Skeleton/motion: `inspect_rig` (3 views + 0..1 grid) -> `rig_model(guidance=..., regions=..., anim_intensity=...)` -> `view_model(preset='clip', clip='Walk')` / `shading='weights'`.
+- Custom motion (free): `compose_animation(job_id, name, keyframes)` (keyframe recipe -> NLA + 6-frame strip) or `import_animation` (`.bvh`/Mixamo `.fbx`).
+- After ANY fix, call `diff_models(before_job_id, after_job_id)` to verify quantitative deltas + side-by-side sheet.
 
-5. COST. Free: shape, PBR texture, turnaround projection, retopo, skeleton, style, clean, reprocess, variations of a picture model. Paid: new/edited images (`reference_images`, text-only, `edit_model_image`, `pose='tpose'`), `geometrico`, `ai_back`, and optional vision AI (`ai_rig=False` skips it). Results list spend in `paid_ai`.
-
-6. TIME & DELIVERY. One GPU job at a time: ~1-3 min (hybrid PBR), 3-8 min (Pixal3D). On `still_running: true` call `wait_job`. On failure read `get_model`, then `retry_job`.
-Deliver with `export_model(job_id, output_path, fmt="roblox"|"godot"|"fbx_lod"|"unreal"|"glb"|"stl")`.
-Delete or cancel only when the user asks."""
+5. COST & DELIVERY:
+- Free: shape, PBR, turnaround, `style_from`, retopo, rig, `compose_animation`, `import_animation`, clean, style, reprocess, `verify_asset`, `diff_models`, `audit_pack`, `render_icon`. Paid: new/edited images, `pose='tpose'`, `geometrico`, `ai_back`, `create_batch`, optional vision AI (`ai_rig=False` skips).
+- One GPU job at a time (~1-3 min hybrid PBR; 3-8 min Pixal3D). On `still_running: true` call `wait_job`. On failure check `get_model` -> `retry_job`.
+- Deliver: `export_model(job_id, output_path, fmt=..., clips=[...])` or full project `audit_pack` -> `export_pack(project, output_dir, with_icons=True)` (`manifest.json` + RGBA icons).
+- Delete/cancel only when the user explicitly asks."""
 
 
 _VIEW_PREFIX_RX = re.compile(
@@ -921,9 +919,9 @@ def create_mcp_server(
             f"1. Call `get_status` and `list_projects` to verify server, hybrid PBR readiness (`pbr`), and target '{target}'.\n"
             f"2. {step2} Optional free 4-panel sheet: `turnaround=...`.\n"
             f'3. Call `create_model` with `visual="{visual}"` and `rig={needs_rig}` (leave `engine` unset for hybrid PBR `auto`).\n'
-            f"4. Inspect renders with `inspect_model` / `view_model` (`3dengine-workbench`).\n"
-            f"5. Fix debris (`clean_model`), texture (`retexture_model`), clean quads before rigging (`retopo_model`, `3dengine-retopo`), "
-            f"or skeleton/weights (`inspect_rig` + `rig_model`, `3dengine-rigging`) before calling `export_model`."
+            f"4. Run `verify_asset(job_id, target='{target}')` (checks scale, PBR, topology, rig, sockets & project `rules`) AND inspect renders with `inspect_model` / `view_model` (`3dengine-workbench`).\n"
+            f"5. Execute `suggested_calls` as needed (`clean_model`, `retexture_model`, `retopo_model`, `inspect_rig` + `rig_model`, `compose_animation`/`import_animation`), then confirm with `diff_models(before_id, after_id)`.\n"
+            f"6. Deliver with `export_model(clips=[...])` or full project `audit_pack` -> `export_pack(with_icons=True)` (`3dengine-game-pack`)."
         )
 
     @mcp.prompt(
@@ -934,18 +932,19 @@ def create_mcp_server(
     def prompt_fix_3d_model(job_id: str, issue_description: str) -> str:
         return (
             f"Inspect and fix 3dengine model `{job_id}` for issue: {issue_description}\n\n"
-            "1. Call `inspect_model(job_id)` (and `view_model` for clay/turntable8/clips/weights; see `3dengine-workbench`).\n"
-            "2. Choose the lightest targeted tool:\n"
+            "1. Call `verify_asset(job_id)` + `inspect_model(job_id)` (and `view_model` for clay/turntable8/clips/weights; see `3dengine-workbench`).\n"
+            "2. Choose the lightest targeted tool (or follow `suggested_calls` from `verify_asset`):\n"
             "   - Floating artifacts -> `clean_model`\n"
-            "   - Texture/back/ORM issues -> `retexture_model` (or free `turnaround=`, `visual='geometrico'` for boxy text; see `3dengine-texture`)\n"
+            "   - Texture/back/ORM/palette issues -> `retexture_model` (or free `turnaround=`, `style_from=`, `metallic_max=0.25`, `symmetry_x=True`, `face_closeup=True`; see `3dengine-texture`)\n"
             "   - Need clean quad mesh -> `retopo_model(target_faces=4000, symmetry=...)` (see `3dengine-retopo`)\n"
             "   - Made-up or deformed parts -> `regenerate_model(count=3, rig=False)` and `compare_models`\n"
             "   - Sculpted 3D back needed -> `regenerate_model(engine='pixal3d')` and `compare_models`\n"
             "   - Missing parts every seed gets wrong -> `edit_model_image` (paid image AI)\n"
-            "   - Joint/skinning issues -> `inspect_rig` + `rig_model(guidance=..., regions=..., arm_lift='low')` (see `3dengine-rigging`)\n"
+            "   - Joint/skinning issues -> `inspect_rig` + `rig_model(guidance=..., regions=..., arm_lift='low', anim_intensity=...)` (see `3dengine-rigging`)\n"
+            "   - Custom clip needed -> `compose_animation` or `import_animation` (see `3dengine-animation`)\n"
             "   - Retro PSX/pixel aesthetic -> `stylize_model`\n"
             "   - Polycount/flatness -> `reprocess_model`\n"
-            "3. Re-inspect with the same camera to confirm the fix."
+            "3. Call `diff_models(job_id, new_job_id)` and re-run `verify_asset(new_job_id)` to confirm measurable improvement."
         )
 
     # ------------------------------------------------------------------ status & projects
@@ -2008,14 +2007,18 @@ def create_mcp_server(
     async def export_pack(
         project: Annotated[str | None, Field(description="Project ID or unique partial name to export (defaults to most recent project).")] = None,
         output_dir: Annotated[str | None, Field(description="Optional destination directory path (defaults to storage/packs/<project>_<fmt>).")] = None,
-        fmt: Annotated[ExportFormatName, Field(description="Export format for all assets in the pack (default: project's export format).")] = "glb",
-        target: Annotated[TargetName, Field(description="Target engine preset used for the manifest audit summary.")] = "roblox",
+        fmt: Annotated[ExportFormatName | None, Field(description="Optional export format override for all assets (defaults to the project's configured export format).")] = None,
+        target: Annotated[TargetName | None, Field(description="Optional target engine preset for the manifest audit summary (defaults to the project's target).")] = None,
         with_icons: Annotated[bool, Field(description="Render transparent RGBA inventory icons under icons/*.png (default True).")] = True,
         clips: Annotated[list[str] | None, Field(description="Optional list of animation clips to keep across rigged assets.")] = None,
     ) -> dict[str, Any]:
         """Export every finished model of a project into one engine-ready folder with `manifest.json`, audit summary, and optional RGBA inventory icons."""
         proj = await _resolve_project(backend, project)
-        body: dict[str, Any] = {"fmt": fmt, "target": target, "with_icons": with_icons}
+        body: dict[str, Any] = {"with_icons": with_icons}
+        if fmt is not None:
+            body["fmt"] = fmt
+        if target is not None:
+            body["target"] = target
         if output_dir:
             body["out_dir"] = output_dir
         if clips:

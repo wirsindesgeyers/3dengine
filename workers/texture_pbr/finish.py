@@ -400,9 +400,44 @@ def run_finish_inline(
                     ref_stats["turnaround"] = side_stats
 
                 if bool(p.get("reference_projection", True)):
-                    tex_t = (out * (1.0 - w_blend) + rgb * w_blend).clamp(0.0, 1.0)
+                    w_apply = w_blend
+                    patch_box = p.get("patch_box")
+                    if isinstance(patch_box, (list, tuple)) and len(patch_box) == 4:
+                        # Optional localized projection mask inside normalized [x0, y0, x1, y1] on the reference photo
+                        bx0, by0, bx1, by1 = (max(0.0, min(1.0, float(v))) for v in patch_box)
+                        ys = torch.linspace(0.0, 1.0, view.shape[0], device=view.device)[:, None]
+                        xs = torch.linspace(0.0, 1.0, view.shape[1], device=view.device)[None, :]
+                        pm = ((xs >= bx0) & (xs <= bx1) & (ys >= by0) & (ys <= by1)).float()[..., None]
+                        p_view = view * pm
+                        p_rgb, p_w = project(render, p_view, strength, azim=azim, elev=elev)
+                        w_apply = feather_mask(p_w) if use_feather else p_w
+                        rgb = p_rgb
+                        ref_stats["patch_box"] = [bx0, by0, bx1, by1]
+                    tex_t = (out * (1.0 - w_apply) + rgb * w_apply).clamp(0.0, 1.0)
+                    # Optional high-resolution head/face reinforcement for characters and creatures
+                    if bool(p.get("face_closeup", False)) and not patch_box:
+                        try:
+                            h_cut = int(view.shape[0] * 0.42)
+                            face_view = torch.zeros_like(view)
+                            face_view[:h_cut] = view[:h_cut]
+                            f_rgb, f_w = project(render, face_view, min(1.0, strength * 1.1), azim=azim, elev=elev)
+                            f_w = (feather_mask(f_w) if use_feather else f_w) * 0.45
+                            tex_t = (tex_t * (1.0 - f_w) + f_rgb * f_w).clamp(0.0, 1.0)
+                            ref_stats["face_closeup"] = True
+                        except Exception as e:  # noqa: BLE001 — optional boost
+                            ctx.log(f"face_closeup failed: {e}", "warning")
                 else:
                     tex_t = out
+                if bool(p.get("symmetry_x", False)):
+                    # Optional soft X-axis symmetry blend between left/right mirrored texels
+                    try:
+                        mir_view = torch.flip(view, dims=[1])
+                        m_rgb, m_w = project(render, mir_view, strength * 0.85, azim=-azim, elev=elev)
+                        m_w = feather_mask(m_w) if use_feather else m_w
+                        tex_t = (tex_t * (1.0 - m_w * 0.5) + m_rgb * (m_w * 0.5)).clamp(0.0, 1.0)
+                        ref_stats["symmetry_x"] = True
+                    except Exception as e:  # noqa: BLE001 — optional symmetry
+                        ctx.log(f"symmetry_x failed: {e}", "warning")
                 ref_stats["gap_texels"] = gap_n
                 ref_stats["feather"] = use_feather
                 ref_stats["coverage"] = round(float((w_blend > 0.05).float().mean()), 4)

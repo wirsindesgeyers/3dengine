@@ -92,9 +92,14 @@ def _draw_panel(
     return canvas
 
 
-def draw_skeleton(raw_png: bytes, uv: dict[str, dict[str, float]], side_png: bytes | None = None) -> bytes:
+def draw_skeleton(
+    raw_png: bytes,
+    uv: dict[str, dict[str, float]],
+    side_png: bytes | None = None,
+    back_png: bytes | None = None,
+) -> bytes:
     """3-panel orthographic skeleton sheet: FRONT (u, v) | SIDE (uy, v) | BACK (1-u, v).
-    Older rigs without a saved `side_map.png` still plot joint depth (`uy`) on a clean 0..1 side grid."""
+    Uses real `side_map.png` and `back_map.png` when present; older rigs gracefully fall back."""
     with PILImage.open(io.BytesIO(raw_png)) as im:
         front_rgb = im.convert("RGB")
     w, h = front_rgb.size
@@ -110,8 +115,14 @@ def draw_skeleton(raw_png: bytes, uv: dict[str, dict[str, float]], side_png: byt
             side_rgb = PILImage.new("RGB", (w, h), (26, 28, 34))
             side_sub = "(uy: front->back, grid only)"
         panels.append(_draw_panel(side_rgb, uv, title="SIDE", x_key="uy", subtitle=side_sub))
-    back_bg = front_rgb.transpose(PILImage.FLIP_LEFT_RIGHT)
-    panels.append(_draw_panel(back_bg, uv, title="BACK", x_key="u", flip_x=True, subtitle="(ref. mirror, u=0..1)"))
+    if back_png is not None:
+        with PILImage.open(io.BytesIO(back_png)) as bim:
+            back_bg = bim.convert("RGB").resize((w, h), PILImage.BILINEAR)
+        back_sub = "(real back, u=0..1)"
+    else:
+        back_bg = front_rgb.transpose(PILImage.FLIP_LEFT_RIGHT)
+        back_sub = "(front ref. mirror, u=0..1)"
+    panels.append(_draw_panel(back_bg, uv, title="BACK", x_key="u", flip_x=True, subtitle=back_sub))
 
     gap = 4
     sheet = PILImage.new("RGB", (sum(p.width for p in panels) + gap * (len(panels) - 1), h), (16, 16, 20))

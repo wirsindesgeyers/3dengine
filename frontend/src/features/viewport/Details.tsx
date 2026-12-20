@@ -15,6 +15,7 @@ const RIG_TYPE_LABEL: Record<string, string> = {
   bird: "Ave",
   quadruped: "4 patas",
   serpent: "Sem patas",
+  floating: "Flutuante",
 };
 
 /** Export button: the project's destination first, every other format in the menu. */

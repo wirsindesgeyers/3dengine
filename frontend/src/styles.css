@@ -458,6 +458,14 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
 .cmp-menu b { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmp-labels { position: absolute; z-index: 4; left: 50%; bottom: 56px; translate: -50% 0; display: flex; gap: 16px; pointer-events: none; }
 .cmp-labels span { padding: 4px 10px; border-radius: 999px; font-size: 11.5px; color: var(--text-2); max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.joint-panel { position: absolute; z-index: 8; right: 12px; top: 56px; width: 256px; max-height: calc(100% - 120px); display: grid; gap: 8px; padding: 10px; border-radius: 10px; }
+.joint-head { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; }
+.joint-list { display: grid; gap: 2px; max-height: 220px; overflow-y: auto; }
+.joint-list button { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 6px; font-size: 11.5px; color: var(--text-2); text-align: left; }
+.joint-list button:hover { background: var(--hover); color: var(--text); }
+.joint-list button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.joint-detail { display: grid; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.joint-detail pre { margin: 0; font-size: 10.5px; line-height: 1.35; padding: 6px; border-radius: 6px; background: var(--bg); overflow-x: auto; }
 .swatch { display: block; width: 12px; height: 12px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.2); }
 .sw-dark { background: #111112; }
 .sw-neutral { background: #4a4a4d; }

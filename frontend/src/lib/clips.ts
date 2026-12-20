@@ -30,6 +30,8 @@ export const CLIP_LABEL: Record<string, string> = {
   Swim: "Nadando",
   Block: "Defendendo",
   Interact: "Interagindo",
+  Hover: "Flutuando",
+  Sway: "Balançando",
   RangeOfMotion: "Teste de articulações",
 };
 

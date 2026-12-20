@@ -14,6 +14,7 @@ import { Seg, Toggle } from "../projects/ProjectDialog";
 import AnimBar from "./AnimBar";
 import { playhead, useAnim } from "./anim";
 import { DetailsButton, ExportMenu } from "./Details";
+import JointInspector from "./JointInspector";
 import { buildPbrInspectorMaterial, type PbrChannel } from "./pbrInspector";
 
 const MODES: { value: ViewMode; label: string; title: string }[] = [
@@ -85,6 +86,7 @@ export default function Viewport() {
   const [pbrOpen, setPbrOpen] = useState(false);
   const [compareId, setCompareId] = useState<string | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [jointsOpen, setJointsOpen] = useState(false);
   const pbrRef = useRef<HTMLDivElement>(null);
   const cmpRef = useRef<HTMLDivElement>(null);
   useDismiss(pbrRef, pbrOpen, () => setPbrOpen(false));
@@ -226,6 +228,16 @@ export default function Viewport() {
             <IconFrame />
           </button>
         )}
+        {url && job && rigged && (
+          <button
+            className="btn sm glass"
+            aria-pressed={jointsOpen}
+            onClick={() => setJointsOpen((v) => !v)}
+            title="Ver coordenadas (u, v, uy) de cada junta e copiar JSON guidance"
+          >
+            Juntas
+          </button>
+        )}
         {url && job && <DetailsButton job={job} />}
         {url && job && <ExportMenu job={job} />}
       </div>
@@ -293,6 +305,10 @@ export default function Viewport() {
           <span className="glass">Esq.: {job.title || job.id.slice(0, 8)}</span>
           <span className="glass">Dir.: {compareJob.title || compareJob.id.slice(0, 8)}</span>
         </div>
+      )}
+
+      {url && !paused && job && rigged && jointsOpen && (
+        <JointInspector jobId={job.id} onClose={() => setJointsOpen(false)} />
       )}
 
       {url && !paused && (rigged || clips.length > 0) && <AnimBar clips={clips} />}
@@ -616,6 +632,7 @@ function ActionDock({ job }: { job: Job }) {
               { value: "bird", label: "Ave" },
               { value: "quadruped", label: "4 patas" },
               { value: "serpent", label: "Sem patas (cobra)" },
+              { value: "floating", label: "Flutuante" },
             ]}
             onChange={(v) => setRigType(v)}
           />

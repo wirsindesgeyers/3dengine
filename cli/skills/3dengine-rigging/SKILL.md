@@ -24,6 +24,7 @@ Ferramentas: `rig_model`, `inspect_rig`, `view_model` (MCP) ou `3de rig`, `3de r
 | `bird` | ave, galinha, duas patas e asas | `Idle Walk Run Jump Fall Crouch Attack Fly LookAround Cheer` |
 | `quadruped` | quatro patas | `Idle Walk Run Jump Fall Crouch Attack LookAround` |
 | `serpent` | sem patas: cobra, minhoca, enguia | `Idle Sidewinding Concertina Attack Hit Fall LookAround` |
+| `floating` | fantasma, drone, orbe, lanterna flutuante (explícito) | `Idle Hover Sway Attack Hit Fall LookAround` |
 
 Humanoide usa ossos **R15** (Roblox): `Root, LowerTorso, UpperTorso, Head, Left/Right + UpperArm/LowerArm/Hand, UpperLeg/LowerLeg/Foot`. Os outros arquétipos devolvem a lista real em `bones`.
 
@@ -38,7 +39,7 @@ Juntas do humanoide em `guidance`: `hips, waist, neck, head_top, shoulderL/R, el
 ## 4. O ciclo de correção
 
 1. `rig_model(job_id)` (ou `create_model(rig=True)`). Leia `rig_findings`, `rig_quality` (`stretch_max`, `torn_pct`, `bleed_pct`, `ok`), `body_pose` e `warnings`.
-2. `inspect_rig(job_id)`: **olhe** a folha ortográfica 3 vistas (`FRONT (u, v) | SIDE (uy, v) | BACK (1-u, v)`), para checar alinhamento horizontal, profundidade frente→costas e costas de uma vez só.
+2. `inspect_rig(job_id)`: **olhe** a folha ortográfica 3 vistas **reais** (`FRONT (u, v) | SIDE (uy, v) | BACK (1-u, v)`), para checar frente, profundidade e costas de uma vez só.
 3. `view_model(job_id, preset="clip", clip="Cheer", frames=6)` e `Walk` (detalhes em [3dengine-workbench](../3dengine-workbench/SKILL.md)). Use `shading="clay"` e `preset="weights", bone="LeftUpperArm"` para achar puxões.
 4. Corrija do mais leve ao mais pesado:
 

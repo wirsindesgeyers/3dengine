@@ -165,6 +165,11 @@ def test_draw_skeleton_renders_three_panel_sheet():
     out_no_side = rig_report.draw_skeleton(front, uv, side_png=None)
     with Image.open(io.BytesIO(out_no_side)) as im:
         assert im.width == 200 * 3 + 8 and im.height == 200
+    # Real back_map.png renders directly on the 3rd panel
+    back = png((200, 200), (20, 80, 40))
+    out_full = rig_report.draw_skeleton(front, uv, side_png=side, back_png=back)
+    with Image.open(io.BytesIO(out_full)) as im:
+        assert im.width == 200 * 3 + 8 and im.height == 200
 
 
 def test_rig_findings_reports_foot_contact_issues():

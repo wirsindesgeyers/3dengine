@@ -362,6 +362,9 @@ def _run_attempt(params: dict, cached_vision: dict | None, *, use_cached_vision:
                 if params.get("side_map_png"):
                     frame_camera(cam, ctx, ctx.SMAP["y0"], ctx.SMAP["y1"], ctx.SMAP["z0"], ctx.SMAP["z1"], yaw_deg=90.0)
                     render_png(params["side_map_png"], 768)
+                if params.get("back_map_png"):
+                    frame_camera(cam, ctx, ctx.MAP["x0"], ctx.MAP["x1"], ctx.MAP["z0"], ctx.MAP["z1"], yaw_deg=180.0)
+                    render_png(params["back_map_png"], 768)
         except Exception as e:
             log(f"body map failed: {e}")
 
@@ -376,7 +379,12 @@ def _run_attempt(params: dict, cached_vision: dict | None, *, use_cached_vision:
         neutral = neutral_fn(ctx, rig_info) if neutral_fn else {}
         if neutral:
             log(f"pose: {rig_info['pose']['arms']} ({rig_info['pose']['arm_angle_deg']}); clips start from the arms hanging")
-        anim = AnimBuilder(rig, ctx.H, low_lift=(params.get("arm_lift") == "low"), neutral_dirs=neutral)
+        anim = AnimBuilder(
+            rig, ctx.H,
+            low_lift=(params.get("arm_lift") == "low"),
+            neutral_dirs=neutral,
+            intensity=float(params.get("anim_intensity", 1.0)),
+        )
         actions, pose_frames = arch.clips(ctx, rig_info, anim)
         AnimBuilder.finish_actions(actions)
 
@@ -500,7 +508,7 @@ def main() -> None:
             retry_params, retry_vision, reason = plan
             log(f"auto-retry triggered ({reason}): stretch={q1.get('stretch_max')}x, "
                 f"torn={q1.get('torn_pct')}%, bleed={q1.get('bleed_pct')}%")
-            watched = [OUT] + [p for p in (PARAMS.get("body_map_png"), PARAMS.get("side_map_png"), PARAMS.get("poses_png")) if p]
+            watched = [OUT] + [p for p in (PARAMS.get("body_map_png"), PARAMS.get("side_map_png"), PARAMS.get("back_map_png"), PARAMS.get("poses_png")) if p]
             backups = {}
             for p in watched:
                 if os.path.exists(p):

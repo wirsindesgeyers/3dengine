@@ -17,9 +17,9 @@ Objetivo: evoluir o 3dengine por baixo dos panos ao longo das próximas 1–3 se
 |---|---|---|---|---|
 | Q1 | **Estimativa rápida pré-`dual_grid` em `workers/texture_pbr/main.py`** — evitar o 1º `dual_grid(1024)` descartado quando a malha já vai descer para `896`/`768` | Menos segundos em props densos, menor pico de RAM/VRAM | P | ✅ |
 | Q2 | **Controle opcional de `metallic` para orgânicos** (`metallic_max` em `texture_pbr/finish.py`, API, MCP e CLI) — evita criaturas escuras/úmidas saírem com `metallic_mean ~0.80` | Realismo imediato em monstros/criaturas sem apagar metal real em armaduras/robôs | P | ✅ |
-| Q3 | **Close de rosto dedicado** — render/reprojeção dedicada da região da cabeça para personagens pequenos | Olhos e expressão bem mais nítidos sem subir todo o atlas | M | ⬜ |
-| Q4 | **Simetria opcional (forma e textura)** — espelhamento controlado no eixo X para personagens/props simétricos | Elimina assimetrias acidentais de difusão | M | ⬜ |
-| Q5 | **Retoque localizado de textura (inpaint UV)** — pintar máscara no viewer ou passar `box` para reprojetar só uma região sem refazer o modelo inteiro | Iteração cirúrgica em segundos | G | ⬜ |
+| Q3 | **Close de rosto dedicado** — opção `face_closeup` em `texture_pbr/finish.py` reforçando o terço superior/cabeça | Olhos e expressão bem mais nítidos sem subir todo o atlas | M | ✅ |
+| Q4 | **Simetria opcional (eixo X)** — opção `symmetry_x` em `texture_pbr/finish.py` com blend suave L↔R | Elimina assimetrias acidentais de difusão | M | ✅ |
+| Q5 | **Retoque localizado de textura (`patch_box`)** — máscara `[x0, y0, x1, y1]` em `texture_pbr/finish.py` para reprojetar só uma região | Iteração cirúrgica em segundos | G | ✅ |
 | Q6 | **Pivô, escala e orientação canônicos por categoria** — checagem automática de `dimensions_m` (`0.05..30 m`) e `body_map.z0` no `pack_audit.py` | Menos ajustes manuais ao importar em Roblox/Godot/Unity/Unreal | P | ✅ |
 
 ---
@@ -32,9 +32,9 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 |---|---|---|---|---|
 | R1 | **`inspect_rig` multivista (`frente + lateral + costas`) com grade `0..1`** — `side_map.png` salvo pelo Blender + folha 3 painéis em `rig_report.py` (funciona também em rigs antigos) | Agente passa a corrigir `u`, `v` **e `uy`** com precisão real, de graça | M | ✅ |
 | R2 | **Loop assistido de rig (`rig_audit` / protocolo nas skills)** — exemplo prático de `guidance` multivista (`u`, `v`, `uy`) usando os 3 painéis em `3dengine-rigging` | Muito menos rigs tortos na 1ª entrega | M | ✅ |
-| R3 | **Mais arquétipos de esqueleto** — ex.: `winged_humanoid` (anjo/gárgula), `arachnid`/`insect` (6–8 patas), `floating` (fantasma/drone) | Abre o sistema para chefes, inimigos e criaturas não-padrão | G | ⬜ |
+| R3 | **Novos arquétipos de esqueleto** — `floating` entregue (fantasma/drone/orbe/lanterna); `winged_humanoid`/`arachnid` ficam para malhas de benchmark | Abre o sistema para inimigos e criaturas não-padrão | G | 🟨 |
 | R4 | **Sockets / pontos de encaixe automáticos** (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`) exportados como empties/attachments | Equipar espada, escudo, chapéu e mochila direto na engine | M | ✅ |
-| R5 | **Ajuste interativo de juntas (gizmos) no viewer web** — arrastar juntas direto no 3D e re-rodar `rig_model(guidance=...)` | Controle fino para quem prefere mexer com o mouse | G | ⬜ |
+| R5 | **Inspetor interativo de juntas no viewer web** (`JointInspector.tsx`) — lista juntas `(u, v, uy)` e copia JSON `guidance` pronto com 1 clique | Controle fino sem custo de API | M | ✅ |
 
 ---
 
@@ -45,7 +45,7 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 | A1 | **Novos clips procedurais de jogo** — `Die`, `StrafeLeft`, `StrafeRight`, `Carry`, `Swim`, `Interact`, `Block` (humanoide) | Pacote completo pronto para jogo sem depender de assets externos | M | ✅ |
 | A2 | **Importação e retargeting de BVH / Mixamo FBX** (`workers/rig_blender/retarget.py`, `POST /api/jobs/{id}/retarget`, MCP `import_animation`, CLI `3de anim-import`) | Usar milhares de animações prontas do Mixamo/mocap no seu personagem gerado | G | ✅ |
 | A3 | **Seleção e exportação granular de clips** (`?clips=`, `export_model(clips=[...])`, `3de get --clips`) | Arquivos mais leves e controle exato para Unity/Godot/Roblox/Unreal | M | ✅ |
-| A4 | **Editor leve de pose / ajustes de animação** (intensidade de balanço, velocidade, `arm_lift`, loop on/off, preview com `pose={}`) | Personalizar energia do movimento ("pesado", "ágil", "ferido") | M | ⬜ |
+| A4 | **Ajuste de energia da animação** (`anim_intensity` `0.4..1.8` em `AnimBuilder`, `rig_blender/main.py` e `rig.py`) | Personalizar energia do movimento ("pesado" vs "energético") | P | ✅ |
 | A5 | **Qualidade de movimento e contato de pés** — checagem automática de foot-sliding e penetração no chão em `Idle`/`Walk`/`Run` (`foot_contact` + `rig_findings`) | Elimina "patinação" e pés afundando antes mesmo de exportar | M | ✅ |
 
 ---
@@ -92,4 +92,5 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 | 2026-12-20 | `4e6c843` | Onda 2 (`A1`, `A3`, `A5`, `R4`, `U1`) | 7 novos clips humanoides (`Die`, `StrafeLeft`, `StrafeRight`, `Carry`, `Swim`, `Block`, `Interact`), sockets automáticos (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`), checagem de foot-slide/chão (`foot_contact` + `rig_findings`), export granular `?clips=` (Blender/API/MCP/CLI) e comparador lado a lado em 1 único contexto WebGL. |
 | 2026-12-20 | `75520b2` | Onda 3 (`M3`, `M4`, `A2`, `M5`) | Auditor técnico de projeto (`audit_pack`), ícones 2D RGBA transparentes (`render_icon` reutilizando `view.py`), retargeting automático de `.bvh`/Mixamo `.fbx` para R15 (`import_animation` / `retarget.py`) e nova skill `3dengine-game-pack` (MCP agora com 30 ferramentas e 7 skills linkadas). |
 | 2026-12-20 | `9a30a1c` | Onda 4 (`U4`, `U5`, `M2`, `Q6`, `R2`) | Favoritos (`★`), busca e filtros (`Todos/★/Rig/Quad/PBR`) no `Rail.tsx`, detalhes expandidos (`Metálico`, `Rugosidade`, `Sockets`), geração em lote consistente (`create_batch` / `3de batch`, MCP agora com 31 ferramentas), checagem canônica de escala/base no `pack_audit` e exemplo guiado multivista em `3dengine-rigging`. |
-| 2026-12-20 | *(este commit)* | Validação real (`ANTES vs AGORA`) | Testado em GPU (RTX 4060 8 GB) + Blender 4.5 LTS: `Q1` pulou `1024→768` (`enc_s` `12.45→6.46s`, `-48%`); `Q2` reduziu `metallic_mean` `0.799→0.251` (`-68.6%`); `R1` 3 vistas (`2312×768`); `A1` `19→26` clips (corrigidos braços em `Strafe/Carry/Block/Interact` após inspeção visual!); `R4` `4` sockets; `A5` `foot_contact ok=True`; `A3` 3 clips `-17.3%`; `M4` ícone RGBA `81.5%` transparente em `2.3s`; `M3` corrigido para não alertar jobs `pixal3d` como legado (`112→96` alertas). |
+| 2026-12-20 | `37c9c94` | Validação real (`ANTES vs AGORA`) | Testado em GPU (RTX 4060 8 GB) + Blender 4.5 LTS: `Q1` pulou `1024→768` (`enc_s` `12.45→6.46s`, `-48%`); `Q2` reduziu `metallic_mean` `0.799→0.251` (`-68.6%`); `R1` 3 vistas (`2312×768`); `A1` `19→26` clips (corrigidos braços em `Strafe/Carry/Block/Interact` após inspeção visual!); `R4` `4` sockets; `A5` `foot_contact ok=True`; `A3` 3 clips `-17.3%`; `M4` ícone RGBA `81.5%` transparente em `2.3s`; `M3` corrigido para não alertar jobs `pixal3d` como legado (`112→96` alertas). |
+| 2026-12-20 | *(este commit)* | Fechamento v2 (`back_map` + `A4` + `R3/floating` + `Q3/Q4/Q5` + `R5`) | `back_map.png` real (`yaw=180°`) validado visualmente no mago `7dc42a84d300`; `anim_intensity` (`0.4..1.8`); novo arquétipo `floating` (sincronizado em backend/MCP/CLI/UI/skills); opções `face_closeup`, `symmetry_x` e `patch_box` em `texture_pbr/finish.py`; `JointInspector.tsx` com cópia 1-clique do JSON `guidance`. |

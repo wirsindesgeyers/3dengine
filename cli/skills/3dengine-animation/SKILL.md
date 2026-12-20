@@ -16,6 +16,7 @@ O rig gera os clips junto com o esqueleto (salvo `animations=False`). Para confe
 - **bird**: `Idle, Walk, Run, Jump, Fall, Crouch, Attack, Fly, LookAround, Cheer`
 - **quadruped**: `Idle, Walk, Run, Jump, Fall, Crouch, Attack, LookAround`
 - **serpent**: `Idle, Sidewinding, Concertina, Attack, Hit, Fall, LookAround`
+- **floating**: `Idle, Hover, Sway, Attack, Hit, Fall, LookAround`
 
 O resultado do rig traz `clips: [{name, group, loop, frames}]` (`group` ∈ `move | action | gesture | test`).
 - **Uma vez só** (sem loop): `Jump, Land, Fall, Die, Attack, Kick, Hit, Interact`. O resto repete.

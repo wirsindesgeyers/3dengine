@@ -32,7 +32,7 @@ REPOSE_PROMPT = (
     "the exact same character as in the reference picture: identical face, hair, clothing, colors, materials, "
     "accessories, proportions and art style; change only the body pose"
 )
-RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent")
+RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent", "floating")
 
 
 def live_rig_types() -> tuple[str, ...]:
@@ -1160,12 +1160,14 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         metrics = (src.get("result") or {}).get("metrics") or {}
         body_map = file_of(rig_report.rig_view_url(src, "body_map"))
         side_map = file_of(rig_report.rig_view_url(src, "side_map"))
+        back_map = file_of(rig_report.rig_view_url(src, "back_map"))
         if not metrics.get("joints") or body_map is None:
             raise HTTPException(409, "este modelo não tem esqueleto com mapa do corpo: faça o rig antes")
         png = rig_report.draw_skeleton(
             body_map.read_bytes(),
             rig_report.joints_uv(metrics),
             side_png=side_map.read_bytes() if side_map is not None else None,
+            back_png=back_map.read_bytes() if back_map is not None else None,
         )
         return Response(png, media_type="image/png")
 

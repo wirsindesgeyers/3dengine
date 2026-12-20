@@ -66,7 +66,9 @@ def main(ctx: StageContext) -> dict:
         "preset": p.get("preset") or "",
         "body_map_png": str(ctx.out("body_map.png")),
         "side_map_png": str(ctx.out("side_map.png")),
+        "back_map_png": str(ctx.out("back_map.png")),
         "poses_png": str(ctx.out("poses.png")),
+        "anim_intensity": float(p.get("anim_intensity", 1.0)),
     }), encoding="utf-8")
 
     ctx.progress(5, label="Analisando o corpo", step=1, total=3)
@@ -106,7 +108,7 @@ def main(ctx: StageContext) -> dict:
         err = next((ln for ln in reversed(tail) if "Error" in ln), tail[-1] if tail else "")
         raise RuntimeError(f"o Blender falhou ao criar o esqueleto: {err[:300]}")
     ctx.artifact(out, "mesh/glb", role="rigged")  # first: the next stage / the viewer use it
-    for name, role in (("body_map.png", "body_map"), ("side_map.png", "side_map"), ("poses.png", "poses")):
+    for name, role in (("body_map.png", "body_map"), ("side_map.png", "side_map"), ("back_map.png", "back_map"), ("poses.png", "poses")):
         if ctx.out(name).exists():  # pictures for the chat AI (and the "mark on the body" picker)
             ctx.artifact(ctx.out(name), "image/png", role=role, preview=True)
     ctx.progress(100, label="Pronto", step=3, total=3)

@@ -30,6 +30,7 @@ export interface MeshMetrics {
   ao_mean?: number;
   metallic_mean?: number;
   roughness_mean?: number;
+  sockets?: { name: string; bone: string }[];
   watertight: boolean;
   size_bytes: number;
   dimensions_m: [number, number, number];

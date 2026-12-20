@@ -110,6 +110,19 @@ def audit_jobs(jobs: list[dict[str, Any]], *, target: str = "roblox") -> dict[st
             foot_issues += 1
             asset_warns.append(f"foot_contact issue (pen={fc.get('floor_penetration_h')}H, slide={fc.get('foot_slide_h')}H)")
             penalty += 6
+        dims = metrics.get("dimensions_m")
+        if target in ("roblox", "godot", "unity", "unreal") and isinstance(dims, (list, tuple)) and len(dims) == 3:
+            tall = max(float(d) for d in dims if isinstance(d, (int, float)))
+            if tall < 0.05 or tall > 30.0:
+                asset_warns.append(f"unusual scale max_dim={tall:.2f}m for {target} (expected ~0.05m..30m)")
+                penalty += 3
+        bm = metrics.get("body_map") or {}
+        if is_rigged and isinstance(bm.get("z0"), (int, float)) and isinstance(metrics.get("height"), (int, float)):
+            h_val = float(metrics["height"])
+            z0 = float(bm["z0"])
+            if h_val > 1e-4 and abs(z0) > 0.08 * h_val:
+                asset_warns.append(f"rig base offset z0={z0:.3f} (check grounding at Y=0)")
+                penalty += 3
 
         for w in asset_warns:
             warnings.append({"job_id": jid, "title": title, "warning": w})

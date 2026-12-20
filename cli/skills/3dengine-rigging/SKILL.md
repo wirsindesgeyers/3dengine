@@ -53,7 +53,20 @@ Juntas do humanoide em `guidance`: `hips, waist, neck, head_top, shoulderL/R, el
 
 5. Compare de novo com a **mesma câmera** (`inspect_rig` + `view_model`) e conte honestamente o que melhorou e o que restou.
 
-## 5. O que o rig já faz sozinho
+## 5. Exemplo prático de `guidance` multivista (grátis)
+
+Depois de olhar a folha 3 vistas de `inspect_rig(job_id)`:
+- Se o cotovelo esquerdo aparece fora do braço na vista **`FRONT`** (`u=0.78, v=0.39`) e adiantado demais na vista **`SIDE`** (`uy=0.22` quando o braço real está em `uy=0.50`):
+```json
+{
+  "joints": {
+    "elbowL": { "u": 0.78, "v": 0.39, "uy": 0.50 }
+  }
+}
+```
+Envie apenas as juntas a mover em `rig_model(job_id, guidance=...)`. Depois rode `inspect_rig(job_id)` de novo e compare os 3 painéis.
+
+## 6. O que o rig já faz sozinho
 
 Pesos por calor de voxel + separação de braços, peças soltas rígidas, mistura do ombro e suavização de costuras. Em modelos T/A-pose, as animações partem de pose neutra (braços para baixo). A auto-tentativa mantém seu `guidance`.
 

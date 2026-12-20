@@ -36,6 +36,7 @@ MCP_COVERED_ROUTES: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/projects"): ("list_projects",),
     ("GET", "/api/projects/{pid}"): ("get_project",),
     ("GET", "/api/projects/{pid}/audit"): ("audit_pack",),
+    ("POST", "/api/projects/{pid}/batch"): ("create_batch",),
     ("POST", "/api/projects"): ("create_project",),
     ("PATCH", "/api/projects/{pid}"): ("update_project",),
     ("DELETE", "/api/projects/{pid}"): ("delete_project",),

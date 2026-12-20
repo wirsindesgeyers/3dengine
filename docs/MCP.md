@@ -58,7 +58,7 @@ Para agentes que carregam skills (Claude Code), `3de install-skill` instala a me
 
 Depois de atualizar o código, reinicie o servidor e abra uma conversa nova no cliente: os dois só carregam o código ao iniciar. O `get_status` avisa quando o servidor no ar é mais antigo que o disco.
 
-## Ferramentas expostas (30)
+## Ferramentas expostas (31)
 
 ### Sistema, armazenamento e projetos
 - `get_status` — traz `warnings` (por exemplo, servidor rodando código antigo ou pesos `pbr` faltando) e verifica servidor, GPU/VRAM, LLM, Visão, gerador de imagem, provedores com chave salva, Blender, pacote de modelos, prontidão do PBR híbrido (`pbr.available`, `pbr.backend`), se o Pixal3D (override manual opcional) está instalado (`pixal3d.available`) e fila.
@@ -97,7 +97,8 @@ Os renders de modelos com textura são feitos sem sombreado, para a cor vista se
 
 ### Exportação e ciclo de vida
 - `export_model` — exporta em `glb`, `roblox` (studs + R15), `godot` (`SkeletonProfileHumanoid`), `fbx_lod` (Unity Humanoid + LODs), `unreal` (UE Mannequin + LODs + `UCX_`), `fbx`, `obj`, `gltf`, `stl`, `ply` ou `usdz`, com filtro opcional `clips=[...]` para levar só as animações necessárias (e preservando os sockets `HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`!).
-- `audit_pack` — audita um projeto inteiro para o target escolhido (`roblox`, `godot`, `unity`, `unreal`, `print3d`, `free`), devolvendo `score`/`grade`, triângulos totais, VRAM estimada de texturas, cobertura PBR/retopo, sockets, `foot_contact` e alertas acionáveis.
+- `audit_pack` — audita um projeto inteiro para o target escolhido (`roblox`, `godot`, `unity`, `unreal`, `print3d`, `free`), devolvendo `score`/`grade`, triângulos totais, VRAM estimada de texturas, cobertura PBR/retopo, sockets, `foot_contact`, escala/base canônica e alertas acionáveis.
+- `create_batch` — enfileira até 30 assets texto→3D consistentes compartilhando `visual`, `style`, `target_tris`, `height_m` e `metallic_max` (IA de imagem paga por item; prioridade `batch`).
 - `render_icon` — renderiza um ícone 2D RGBA transparente do modelo pronto via Blender (devolve inline e opcionalmente salva em `output_path`), ideal para inventário/UI de jogos.
 - `import_animation` — faz retargeting automático de `.bvh` ou Mixamo `.fbx` para um modelo com esqueleto (mapeamento R15 + escala pelo quadril), gerando um novo GLB com o clip adicionado em `NLA_TRACK` e preservando clips/sockets existentes.
 - `rename_model` — renomeia o modelo e todas as suas versões derivadas.

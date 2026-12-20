@@ -1,16 +1,60 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { deleteJob, deleteModel, renameModel, thumbUrl } from "../../lib/api";
 import { lineages, threadOf, useStore } from "../../lib/store";
 import type { Job, Project } from "../../lib/types";
 import { IconMore, IconPlus, IconTrash } from "../../ui/icons";
 import { useDismiss } from "../../ui/useDismiss";
 
+type RailFilter = "all" | "fav" | "rig" | "quad" | "pbr";
+const STAR_KEY = "3de.starred.threads";
+function loadStars(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(STAR_KEY) || "[]"));
+  } catch {
+    return new Set();
+  }
+}
+function saveStars(s: Set<string>) {
+  try {
+    localStorage.setItem(STAR_KEY, JSON.stringify([...s]));
+  } catch {
+    /* ignore storage quota */
+  }
+}
+
 /** The models of the project, one row per model; the open one lists its versions. */
 export default function Rail({ project }: { project: Project }) {
   const jobs = useStore((s) => s.jobs);
   const selected = useStore((s) => (s.selectedId ? s.jobs[s.selectedId] : null));
   const select = useStore((s) => s.select);
-  const groups = lineages(jobs, project.id);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<RailFilter>("all");
+  const [stars, setStars] = useState<Set<string>>(() => loadStars());
+  const toggleStar = (thread: string) => {
+    setStars((prev) => {
+      const next = new Set(prev);
+      if (next.has(thread)) next.delete(thread);
+      else next.add(thread);
+      saveStars(next);
+      return next;
+    });
+  };
+  const allGroups = lineages(jobs, project.id);
+  const groups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return allGroups.filter((g) => {
+      const root = g.versions[g.versions.length - 1];
+      const best = g.versions.find((v) => v.status === "done") ?? g.versions[0];
+      const title = baseTitle(root).toLowerCase();
+      if (q && !title.includes(q) && !g.thread.toLowerCase().includes(q)) return false;
+      const m = best.result?.metrics;
+      if (filter === "fav") return stars.has(g.thread);
+      if (filter === "rig") return !!(m?.bones || m?.rig_type);
+      if (filter === "quad") return m?.quad_pct !== undefined;
+      if (filter === "pbr") return m?.ao_mean !== undefined || m?.metallic_mean !== undefined;
+      return true;
+    });
+  }, [allGroups, query, filter, stars]);
   const openThread = selected ? threadOf(selected) : null;
 
   return (
@@ -18,16 +62,53 @@ export default function Rail({ project }: { project: Project }) {
       <button className={`rail-new${selected ? "" : " on"}`} onClick={() => select(null)} aria-pressed={!selected}>
         <IconPlus size={15} /> Novo modelo
       </button>
+      {allGroups.length > 0 && (
+        <div className="rail-filters">
+          <input
+            className="input rail-search"
+            type="search"
+            placeholder="Buscar modelo…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            aria-label="Buscar modelo"
+          />
+          <div className="rail-chips" role="tablist" aria-label="Filtrar modelos">
+            {(
+              [
+                ["all", "Todos"],
+                ["fav", "★"],
+                ["rig", "Rig"],
+                ["quad", "Quad"],
+                ["pbr", "PBR"],
+              ] as [RailFilter, string][]
+            ).map(([id, lbl]) => (
+              <button key={id} role="tab" aria-selected={filter === id} onClick={() => setFilter(id)}>
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="rail-head">
         <span>Modelos</span>
-        <span className="num">{groups.length}</span>
+        <span className="num">{groups.length}{groups.length !== allGroups.length ? ` / ${allGroups.length}` : ""}</span>
       </div>
       {groups.length === 0 ? (
-        <p className="rail-empty">Os modelos deste projeto aparecem aqui.</p>
+        <p className="rail-empty">
+          {allGroups.length === 0 ? "Os modelos deste projeto aparecem aqui." : "Nenhum modelo combina com esse filtro."}
+        </p>
       ) : (
         <ul className="rail-list" role="list">
           {groups.map((g) => (
-            <Lineage key={g.thread} thread={g.thread} versions={g.versions} open={g.thread === openThread} onOpen={select} />
+            <Lineage
+              key={g.thread}
+              thread={g.thread}
+              versions={g.versions}
+              open={g.thread === openThread}
+              starred={stars.has(g.thread)}
+              onToggleStar={() => toggleStar(g.thread)}
+              onOpen={select}
+            />
           ))}
         </ul>
       )}
@@ -35,8 +116,12 @@ export default function Rail({ project }: { project: Project }) {
   );
 }
 
-/** One model: its row (open, rename, delete with every version) and, when open, its versions. */
-function Lineage({ thread, versions, open, onOpen }: { thread: string; versions: Job[]; open: boolean; onOpen: (id: string) => void }) {
+/** One model: its row (open, star, rename, delete with every version) and, when open, its versions. */
+function Lineage({
+  thread, versions, open, starred, onToggleStar, onOpen,
+}: {
+  thread: string; versions: Job[]; open: boolean; starred: boolean; onToggleStar: () => void; onOpen: (id: string) => void;
+}) {
   const remove = useStore((s) => s.remove);
   const showToast = useStore((s) => s.showToast);
   const [menu, setMenu] = useState(false);
@@ -87,6 +172,15 @@ function Lineage({ thread, versions, open, onOpen }: { thread: string; versions:
         )}
         {!editing && (
           <div className="lineage-more" ref={ref}>
+            <button
+              className={`icon-btn sm rail-star${starred ? " on" : ""}`}
+              aria-pressed={starred}
+              aria-label={starred ? `Remover ${name} dos favoritos` : `Favoritar ${name}`}
+              title={starred ? "Remover favorito" : "Favoritar"}
+              onClick={onToggleStar}
+            >
+              {starred ? "★" : "☆"}
+            </button>
             <button className="icon-btn sm" aria-label={`Opções de ${name}`} aria-expanded={menu} onClick={() => setMenu((m) => !m)}>
               <IconMore />
             </button>

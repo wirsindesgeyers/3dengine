@@ -1863,6 +1863,34 @@ def create_mcp_server(
         proj = await _resolve_project(backend, project)
         return await backend.json_req("GET", f"/api/projects/{proj['id']}/audit?target={urllib.parse.quote(target)}")
 
+    @mcp.tool(annotations=CREATE)
+    async def create_batch(
+        prompts: Annotated[list[str], Field(min_length=1, max_length=30, description="List of up to 30 standalone asset descriptions to queue with consistent project settings (PAID image AI per item).")],
+        project: Annotated[str | None, Field(description="Project ID or unique partial name (defaults to most recent project).")] = None,
+        visual: Annotated[VisualName | None, Field(description="Optional visual preset override shared by every item in the batch.")] = None,
+        kind: Annotated[KindName | None, Field(description="Optional category override shared by every item (default: project setting or 'object').")] = None,
+        rig: Annotated[bool | None, Field(description="Enable auto-rigging on every item in the batch.")] = None,
+        target_tris: Annotated[int | None, Field(ge=0, le=500000, description="Triangle budget override applied to every item.")] = None,
+        height_m: Annotated[float | None, Field(ge=0.01, le=1000.0, description="Real-world height in meters applied to every item.")] = None,
+        metallic_max: Annotated[float | None, Field(ge=0.0, le=1.0, description="Optional PBR metallic cap (0..1) applied to every item (e.g. 0.25 for organic creatures).")] = None,
+        style: Annotated[str | None, Field(description="Shared art style prompt appended to every item (defaults to project style).")] = None,
+    ) -> dict[str, Any]:
+        """Queue a consistent batch of text-to-3D assets (up to 30) sharing style, visual, budget, and priority=batch. Uses paid image AI for each prompt."""
+        proj = await _resolve_project(backend, project)
+        body: dict[str, Any] = {"prompts": prompts}
+        for k, v in (
+            ("visual", visual),
+            ("kind", kind),
+            ("rig", rig),
+            ("target_tris", target_tris),
+            ("height_m", height_m),
+            ("metallic_max", metallic_max),
+            ("style", style),
+        ):
+            if v is not None:
+                body[k] = v
+        return await backend.json_req("POST", f"/api/projects/{proj['id']}/batch", json_body=body)
+
     @mcp.tool(annotations=RO, structured_output=False)
     async def render_icon(
         job_id: Annotated[str, Field(description="Finished job ID to render as a transparent RGBA icon.")],

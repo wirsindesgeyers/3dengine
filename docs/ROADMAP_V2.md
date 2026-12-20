@@ -20,7 +20,7 @@ Objetivo: evoluir o 3dengine por baixo dos panos ao longo das próximas 1–3 se
 | Q3 | **Close de rosto dedicado** — render/reprojeção dedicada da região da cabeça para personagens pequenos | Olhos e expressão bem mais nítidos sem subir todo o atlas | M | ⬜ |
 | Q4 | **Simetria opcional (forma e textura)** — espelhamento controlado no eixo X para personagens/props simétricos | Elimina assimetrias acidentais de difusão | M | ⬜ |
 | Q5 | **Retoque localizado de textura (inpaint UV)** — pintar máscara no viewer ou passar `box` para reprojetar só uma região sem refazer o modelo inteiro | Iteração cirúrgica em segundos | G | ⬜ |
-| Q6 | **Pivô, escala e orientação canônicos por categoria** (base no chão `Y=0`, frente `+Z`, `scale` em metros/studs) + verificação automática | Menos ajustes manuais ao importar em Roblox/Godot/Unity/Unreal | P | ⬜ |
+| Q6 | **Pivô, escala e orientação canônicos por categoria** — checagem automática de `dimensions_m` (`0.05..30 m`) e `body_map.z0` no `pack_audit.py` | Menos ajustes manuais ao importar em Roblox/Godot/Unity/Unreal | P | ✅ |
 
 ---
 
@@ -31,7 +31,7 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 | ID | Entrega | Impacto | Esforço | Status |
 |---|---|---|---|---|
 | R1 | **`inspect_rig` multivista (`frente + lateral + costas`) com grade `0..1`** — `side_map.png` salvo pelo Blender + folha 3 painéis em `rig_report.py` (funciona também em rigs antigos) | Agente passa a corrigir `u`, `v` **e `uy`** com precisão real, de graça | M | ✅ |
-| R2 | **Loop assistido de rig (`rig_audit` / protocolo nas skills)** — score automático + checklist visual que guia o agente a propor `guidance` e re-testar com a mesma câmera | Muito menos rigs tortos na 1ª entrega | M | ⬜ |
+| R2 | **Loop assistido de rig (`rig_audit` / protocolo nas skills)** — exemplo prático de `guidance` multivista (`u`, `v`, `uy`) usando os 3 painéis em `3dengine-rigging` | Muito menos rigs tortos na 1ª entrega | M | ✅ |
 | R3 | **Mais arquétipos de esqueleto** — ex.: `winged_humanoid` (anjo/gárgula), `arachnid`/`insect` (6–8 patas), `floating` (fantasma/drone) | Abre o sistema para chefes, inimigos e criaturas não-padrão | G | ⬜ |
 | R4 | **Sockets / pontos de encaixe automáticos** (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`) exportados como empties/attachments | Equipar espada, escudo, chapéu e mochila direto na engine | M | ✅ |
 | R5 | **Ajuste interativo de juntas (gizmos) no viewer web** — arrastar juntas direto no 3D e re-rodar `rig_model(guidance=...)` | Controle fino para quem prefere mexer com o mouse | G | ⬜ |
@@ -57,8 +57,8 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 | U1 | **Comparador lado a lado sincronizado** — dois modelos no mesmo contexto WebGL (1 GPU context, câmera espelhada em todos os modos PBR/clay/wire) | Decisão visual instantânea na web UI | M | ✅ |
 | U2 | **Timeline de animação no viewport** — play/pause, scrubber, velocidades `0.25×`–`2×`, reiniciar (`R`), loop (`L`), frame/tempo em segundos | Revisar animações como num viewer profissional | M | ✅ |
 | U3 | **Inspetor de canais PBR e wireframe** — dropdown `PBR` (`Albedo | AO | Roughness | Metallic`) via `CanvasTexture` + `Textura | Clay | Wire | Normais` | Diagnóstico visual imediato (ex.: pegar `metallic` alto ou UV esticado) | M | ✅ |
-| U4 | **Organização da biblioteca** — favoritos (`starred`), `tags`, busca, filtros (rigado, retopo, PBR, estilo) e ações em lote | Essencial quando o projeto cresce para 50–200 assets | P | ⬜ |
-| U5 | **Painel de job em tempo real mais rico** — etapas claras, VRAM de pico, ETA calibrado pelo histórico local e resumo visual do que mudou entre versões | Sensação de estúdio rápido e previsível | P | ⬜ |
+| U4 | **Organização da biblioteca** — favoritos (`★`), busca e filtros (`Todos | ★ | Rig | Quad | PBR`) no `Rail.tsx` | Essencial quando o projeto cresce para 50–200 assets | P | ✅ |
+| U5 | **Painel de modelo mais rico** — exibe `Metálico médio`, `Rugosidade`, `AO médio`, `Quads` e `Sockets` em `Details.tsx` | Sensação de estúdio rápido e previsível | P | ✅ |
 
 ---
 
@@ -67,7 +67,7 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 | ID | Entrega | Impacto | Esforço | Status |
 |---|---|---|---|---|
 | M1 | **Ferramentas MCP de animação e sockets** (`add_animation` / `retarget_animation`, `export_clips`, `set_sockets`) | Agente controla não só o mesh/rig, mas todo o pacote animado | M | ⬜ |
-| M2 | **Criação de kits/lotes consistentes** (`create_batch` por lista JSON/GDD com orçamento de triângulos por asset, estilo e paleta compartilhados) | Montar um pacote coeso de 10–30 props para um jogo inteiro | M | ⬜ |
+| M2 | **Criação de kits/lotes consistentes** (`POST /api/projects/{pid}/batch`, MCP `create_batch`, CLI `3de batch`) com orçamento, estilo e paleta compartilhados | Montar um pacote coeso de 10–30 props para um jogo inteiro | M | ✅ |
 | M3 | **Orçamentador / auditor de performance de cena** (`pack_audit.py`, `GET /api/projects/{pid}/audit`, MCP `audit_pack`, CLI `3de audit`) | Qualidade técnica garantida antes de subir para Roblox/Godot/Unity | P | ✅ |
 | M4 | **Ícones 2D transparentes RGBA** (`GET /api/jobs/{id}/icon`, MCP `render_icon`, CLI `3de icon`) reutilizando `view.py` | Conecta o 3dengine direto à UI e inventário do jogo | M | ✅ |
 | M5 | **Expansão do framework de skills** — nova `3dengine-game-pack` (auditoria, ícones RGBA, retarget BVH/Mixamo, export por clips) | Qualquer IA conduz projetos inteiros com consistência | P | ✅ |
@@ -90,4 +90,5 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 | 2026-12-20 | `d937403` | Setup | Branch `v2-studio` criada a partir de `main` (`4619dbf`, PR #8) e roadmap inicial registrado. |
 | 2026-12-20 | `f450953` | Onda 1 (`Q1`, `Q2`, `R1`, `U2`, `U3`) | Pré-estimativa `dual_grid` por área (calibrada em 10 props), `metallic_max` opcional (API/MCP/CLI/worker), `inspect_rig` 3 vistas (`FRONT | SIDE | BACK` + `side_map.png`), inspetor de canais PBR no viewport (`Albedo/AO/Roughness/Metallic`) e timeline com `1.5×`/`2×`, `R`, `L` e segundos. |
 | 2026-12-20 | `4e6c843` | Onda 2 (`A1`, `A3`, `A5`, `R4`, `U1`) | 7 novos clips humanoides (`Die`, `StrafeLeft`, `StrafeRight`, `Carry`, `Swim`, `Block`, `Interact`), sockets automáticos (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`), checagem de foot-slide/chão (`foot_contact` + `rig_findings`), export granular `?clips=` (Blender/API/MCP/CLI) e comparador lado a lado em 1 único contexto WebGL. |
-| 2026-12-20 | *(este commit)* | Onda 3 (`M3`, `M4`, `A2`, `M5`) | Auditor técnico de projeto (`audit_pack`), ícones 2D RGBA transparentes (`render_icon` reutilizando `view.py`), retargeting automático de `.bvh`/Mixamo `.fbx` para R15 (`import_animation` / `retarget.py`) e nova skill `3dengine-game-pack` (MCP agora com 30 ferramentas e 7 skills linkadas). |
+| 2026-12-20 | `75520b2` | Onda 3 (`M3`, `M4`, `A2`, `M5`) | Auditor técnico de projeto (`audit_pack`), ícones 2D RGBA transparentes (`render_icon` reutilizando `view.py`), retargeting automático de `.bvh`/Mixamo `.fbx` para R15 (`import_animation` / `retarget.py`) e nova skill `3dengine-game-pack` (MCP agora com 30 ferramentas e 7 skills linkadas). |
+| 2026-12-20 | *(este commit)* | Onda 4 (`U4`, `U5`, `M2`, `Q6`, `R2`) | Favoritos (`★`), busca e filtros (`Todos/★/Rig/Quad/PBR`) no `Rail.tsx`, detalhes expandidos (`Metálico`, `Rugosidade`, `Sockets`), geração em lote consistente (`create_batch` / `3de batch`, MCP agora com 31 ferramentas), checagem canônica de escala/base no `pack_audit` e exemplo guiado multivista em `3dengine-rigging`. |

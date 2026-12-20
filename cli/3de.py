@@ -820,6 +820,30 @@ def cmd_get(args) -> int:
     return 0
 
 
+def cmd_batch(args) -> int:
+    pid = project_of(args.project)["id"]
+    src = Path(args.file).expanduser().resolve()
+    if not src.is_file():
+        raise CliError(f"arquivo não encontrado: {src}")
+    lines = [ln.strip() for ln in src.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not lines:
+        raise CliError("nenhum prompt encontrado no arquivo")
+    body: dict = {"prompts": lines}
+    for key, val in (
+        ("visual", args.visual),
+        ("kind", args.kind),
+        ("target_tris", args.tris),
+        ("height_m", args.height),
+        ("metallic_max", args.metallic_max),
+        ("style", args.style),
+    ):
+        if val is not None:
+            body[key] = val
+    r = api("POST", f"/api/projects/{pid}/batch", body)
+    out(args, r, f"lote enfileirado: {r['count']} asset(s) no projeto {pid}")
+    return 0
+
+
 def cmd_audit(args) -> int:
     pid = project_of(args.project)["id"]
     r = api("GET", f"/api/projects/{pid}/audit?target={urllib.parse.quote(args.target)}")
@@ -1247,6 +1271,16 @@ def main(argv: list[str] | None = None) -> int:
     p = add("audit", cmd_audit, "audita triângulos, VRAM estimada, PBR, retopo, sockets e alertas de um projeto")
     p.add_argument("-p", "--project", help="id ou nome do projeto (padrão: o mais recente)")
     p.add_argument("--target", choices=TARGETS, default="roblox")
+
+    p = add("batch", cmd_batch, "enfileira um lote consistente de prompts texto->3D a partir de um arquivo .txt (1 por linha)")
+    p.add_argument("file", help="arquivo texto com 1 descrição por linha")
+    p.add_argument("-p", "--project", help="id ou nome do projeto (padrão: o mais recente)")
+    p.add_argument("--visual", choices=LOOKS)
+    p.add_argument("--kind", choices=KINDS)
+    p.add_argument("--tris", type=int)
+    p.add_argument("--height", type=float)
+    p.add_argument("--metallic-max", type=float)
+    p.add_argument("--style")
 
     p = add("icon", cmd_icon, "renderiza ícone 2D RGBA transparente do modelo (inventário/UI)")
     p.add_argument("job")

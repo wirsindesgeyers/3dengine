@@ -380,6 +380,13 @@ textarea.input { height: auto; padding: 8px 10px; resize: vertical; line-height:
 .rail-new:hover { background: var(--hover); color: var(--text); }
 .rail-new.on { background: var(--raised); color: var(--text); }
 .rail-new.on svg { color: var(--accent); }
+.rail-filters { display: grid; gap: 6px; padding: 8px 2px 0; }
+.rail-search { height: 28px; font-size: 12px; padding: 0 8px; }
+.rail-chips { display: flex; flex-wrap: wrap; gap: 3px; }
+.rail-chips button { height: 22px; padding: 0 7px; border-radius: 999px; font-size: 11px; color: var(--muted); border: 1px solid var(--line-2); background: transparent; }
+.rail-chips button[aria-selected="true"] { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+.rail-star { font-size: 13px; color: var(--muted); }
+.rail-star.on { color: #f5b942; }
 .rail-head { display: flex; justify-content: space-between; padding: 16px 10px 6px; color: var(--muted); font-size: 12px; }
 .rail-head .num { color: var(--faint); font-size: 11px; }
 .rail-empty { color: var(--faint); font-size: 12px; padding: 4px 10px; }

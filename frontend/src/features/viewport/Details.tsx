@@ -107,6 +107,11 @@ function Details({ job }: { job: Job }) {
           <Fact k="Quads" v={`${fmtN(m.quads)} (${m.quad_pct.toFixed(0)}%)`} />
         )}
         {m.ao_mean !== undefined && <Fact k="AO médio" v={`${Math.round(m.ao_mean * 100)}%`} />}
+        {m.metallic_mean !== undefined && <Fact k="Metálico médio" v={`${Math.round(m.metallic_mean * 100)}%`} />}
+        {m.roughness_mean !== undefined && <Fact k="Rugosidade" v={`${Math.round(m.roughness_mean * 100)}%`} />}
+        {Array.isArray(m.sockets) && m.sockets.length > 0 && (
+          <Fact k="Sockets" v={m.sockets.map((s) => s.name).join(", ")} />
+        )}
         {m.size_bytes !== undefined && <Fact k="Arquivo" v={`${(m.size_bytes / 1024 / 1024).toFixed(1)} MB`} />}
         {m.dimensions_m && <Fact k="Tamanho" v={`${m.dimensions_m.map((d) => d.toFixed(2)).join(" × ")} m`} />}
         <Fact k="Tempo" v={`${Math.round(job.result!.total_s)} s`} />

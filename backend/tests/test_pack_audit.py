@@ -59,3 +59,27 @@ def test_audit_jobs_scores_healthy_and_flags_issues():
     assert any("exceeds roblox budget" in t for t in texts)
     assert any("high metallic_mean" in t for t in texts)
     assert any("foot_contact issue" in t for t in texts)
+
+
+def test_audit_jobs_flags_unusual_scale_and_floating_rig():
+    weird = {
+        "id": "w1",
+        "title": "TinyFloat",
+        "status": "done",
+        "params": {"preset": "character", "texture": True},
+        "result": {
+            "metrics": {
+                "tris": 2000,
+                "verts": 1100,
+                "dimensions_m": [0.01, 0.02, 0.01],
+                "height": 1.0,
+                "body_map": {"z0": 0.25},
+                "rig_type": "humanoid",
+            },
+            "stages": [{"worker": "texture_pbr", "data": {"ao_mean": 0.9, "metallic_mean": 0.1}}],
+        },
+    }
+    r = audit_jobs([weird], target="roblox")
+    texts = [w["warning"] for w in r["warnings"]]
+    assert any("unusual scale" in t for t in texts)
+    assert any("rig base offset" in t for t in texts)

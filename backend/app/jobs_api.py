@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, Response
 
 from . import chat as chatmod
 from . import pack_audit, rig_report, view_spec
+from . import projects as projectsmod
 from . import settings as settingsmod
 from .config import IMAGE_EXTS, MAX_UPLOAD_MB, MESH_EXTS, WORKERS_DIR
 from .core import pixal3d
@@ -1175,6 +1176,83 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             raise HTTPException(404, "projeto não encontrado")
         jobs = h.store.list(500, pid)
         return pack_audit.audit_jobs(jobs, target=target)
+
+    @app.post("/api/projects/{pid}/batch", status_code=201)
+    def create_batch_jobs(pid: str, body: dict = Body(...)) -> dict:
+        """Queue a consistent batch of text-to-3D jobs inside a project sharing visual/style/budget settings."""
+        proj = h.store.get_project(pid)
+        if proj is None:
+            raise HTTPException(404, "projeto não encontrado")
+        raw_prompts = body.get("prompts") or []
+        prompts = [str(x).strip()[:2000] for x in raw_prompts if str(x).strip()]
+        if not prompts:
+            raise HTTPException(422, "envie ao menos um item em `prompts`")
+        if len(prompts) > 30:
+            raise HTTPException(422, "no máximo 30 itens por lote")
+        if not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
+            raise HTTPException(422, "para criar um lote por texto, configure um gerador de imagem (OpenAI ou Gemini) em Ajustes")
+        base = projectsmod.create_params(proj.get("settings") or {})
+        visual = body.get("visual")
+        if visual:
+            if visual not in projectsmod.LOOKS:
+                raise HTTPException(422, f"visual deve ser um de {', '.join(projectsmod.LOOKS)}")
+            lk = projectsmod.LOOKS[visual]
+            base.update(
+                texture=lk["texture_size"] > 0,
+                texture_size=lk["texture_size"] or 2048,
+                texture_style=lk["texture_style"] or None,
+                target_tris=lk["target_tris"],
+                flat=lk["flat"],
+                octree_resolution=lk["octree_resolution"],
+                paint=lk.get("paint") or "",
+                candidates=lk.get("candidates", 1),
+            )
+        pbr_ok = pbr_ready()
+        created: list[dict] = []
+        for idx, text in enumerate(prompts):
+            params = {
+                "octree_resolution": int(base.get("octree_resolution", 256)),
+                "target_tris": int(body.get("target_tris") if body.get("target_tris") is not None else base.get("target_tris", 10000)),
+                "seed": int(body.get("seed", 1234)) + idx,
+                "candidates": int(body.get("candidates") or base.get("candidates", 1)),
+                "silhouette_refine": True,
+                "height_m": body.get("height_m") if body.get("height_m") is not None else base.get("height_m"),
+                "flat": bool(base.get("flat", False)),
+                "texture": bool(base.get("texture", True)),
+                "texture_size": int(base.get("texture_size", 1024)),
+                "remove_bg": "auto",
+                "preset": str(body.get("kind") or base.get("preset") or "object"),
+                "prompt": text,
+                "style": str(body.get("style") if body.get("style") is not None else (base.get("style") or "")).strip()[:300] or None,
+                "engine": str(body.get("engine") or base.get("engine") or "auto"),
+                "batch": True,
+                "pack": h.pack_of(),
+            }
+            if body.get("metallic_max") is not None:
+                mm = float(body["metallic_max"])
+                if not (0.0 <= mm <= 1.0):
+                    raise HTTPException(422, "metallic_max deve estar entre 0 e 1")
+                params["metallic_max"] = mm
+            if body.get("rig") is not None:
+                rig_flag = bool(body["rig"])
+            else:
+                rig_flag = bool(base.get("rig", False))
+            use_pbr = bool(params["texture"]) and not base.get("paint") and pbr_ok
+            pipeline = styled(choose_pipeline(
+                None, False, "auto", texture=params["texture"], rig=rig_flag,
+                style=bool(base.get("texture_style")), paint=str(base.get("paint") or ""),
+                engine="hunyuan", pbr=use_pbr,
+            ))
+            jid = new_job_id()
+            jdir = q.job_dir(jid)
+            jdir.mkdir(parents=True, exist_ok=True)
+            title = text[:60]
+            job = q.submit(
+                pipeline, params=params, job_id=jid, title=title, project_id=pid,
+                priority=PRIORITY_BATCH,
+            )
+            created.append({"id": job["id"], "title": job["title"], "pipeline": pipeline, "status": job["status"]})
+        return {"project_id": pid, "count": len(created), "jobs": created}
 
     @app.get("/api/jobs/{job_id}/icon")
     def model_icon(job_id: str, size: int = 256, yaw: float = 35.0, elev: float = 18.0) -> FileResponse:

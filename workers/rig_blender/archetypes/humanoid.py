@@ -873,6 +873,105 @@ def clips(ctx, rig_info: dict, anim) -> tuple[list[str], list[tuple[str, int]]]:
         move(f, (0, 0.12 * H, 0.06 * H))
     actions.append("Fall")
 
+    new_action("Die")  # one shot: recoil back, drop to knees, settle flat on the floor
+    reset(1)
+    move(1, (0, 0, 0))
+    key("UpperTorso", 9, wr("UpperTorso", (X, -18), (Z, -10)))
+    key("Head", 9, wr("Head", (X, -22), (Z, 12)))
+    arms_to(9, (0.65, 0.25, -0.55), (-0.65, 0.25, -0.55))
+    move(9, (0, 0.04 * H, 0))
+    move(20, (0, 0.07 * H, crouch(20, 52)))
+    key("Root", 20, world_rot("Root", X, -28))
+    key("LowerTorso", 20, world_rot("LowerTorso", X, 14))
+    for f in (38, 60):
+        crouch(f, 10)
+        key("Root", f, wr("Root", (X, -90), (Z, -12)))
+        key("LowerTorso", f, world_rot("LowerTorso", X, 0))
+        key("UpperTorso", f, world_rot("UpperTorso", X, 2))
+        key("Head", f, wr("Head", (X, 8), (Z, 18)))
+        arms_to(f, (0.92, -0.1, 0.22), (-0.88, 0.1, 0.35))
+        move(f, (0, 0.15 * H, 0.05 * H))
+    actions.append("Die")
+
+    for cname, sgn in (("StrafeLeft", 1), ("StrafeRight", -1)):
+        new_action(cname)
+        for i in range(5):
+            f = 1 + i * 7
+            ph = math.sin(i * math.pi / 2)
+            key("LeftUpperLeg", f, world_rot("LeftUpperLeg", Y, 18 * ph * sgn))
+            key("RightUpperLeg", f, world_rot("RightUpperLeg", Y, -18 * ph * sgn))
+            key("LeftLowerLeg", f, world_rot("LeftLowerLeg", X, 16 + 14 * max(0.0, ph * sgn)))
+            key("RightLowerLeg", f, world_rot("RightLowerLeg", X, 16 + 14 * max(0.0, -ph * sgn)))
+            key("LowerTorso", f, wr("LowerTorso", (X, 8), (Y, 5 * sgn)))
+            key("UpperTorso", f, wr("UpperTorso", (X, 4), (Z, -6 * sgn)))
+            key("LeftUpperArm", f, world_rot("LeftUpperArm", X, -28))
+            key("RightUpperArm", f, world_rot("RightUpperArm", X, -28))
+            key("LeftLowerArm", f, world_rot("LeftLowerArm", X, -65))
+            key("RightLowerArm", f, world_rot("RightLowerArm", X, -65))
+            move(f, (0, 0, -0.025 * H + 0.02 * H * (1 - abs(ph))))
+        actions.append(cname)
+
+    new_action("Carry")  # loop walk holding an object in front of the chest
+    for i in range(5):
+        f = 1 + i * 8
+        ph = math.sin(i * math.pi / 2)
+        key("LeftUpperLeg", f, world_rot("LeftUpperLeg", X, -20 * ph))
+        key("RightUpperLeg", f, world_rot("RightUpperLeg", X, 20 * ph))
+        key("LeftLowerLeg", f, world_rot("LeftLowerLeg", X, 8 + 26 * max(0.0, -ph)))
+        key("RightLowerLeg", f, world_rot("RightLowerLeg", X, 8 + 26 * max(0.0, ph)))
+        key("LeftUpperArm", f, world_rot("LeftUpperArm", X, -36))
+        key("RightUpperArm", f, world_rot("RightUpperArm", X, -36))
+        key("LeftLowerArm", f, world_rot("LeftLowerArm", X, -78))
+        key("RightLowerArm", f, world_rot("RightLowerArm", X, -78))
+        key("UpperTorso", f, wr("UpperTorso", (X, -6), (Z, 3 * ph)))
+        key("LowerTorso", f, world_rot("LowerTorso", X, 4))
+        move(f, (0, 0, 0.015 * H * (1 - abs(ph)) - 0.01 * H))
+    actions.append("Carry")
+
+    new_action("Swim")  # horizontal freestyle cycle
+    for i in range(5):
+        f = 1 + i * 8
+        ph = math.sin(i * math.pi / 2)
+        key("Root", f, world_rot("Root", X, 80))
+        key("LowerTorso", f, world_rot("LowerTorso", Z, 6 * ph))
+        key("UpperTorso", f, world_rot("UpperTorso", Z, -8 * ph))
+        key("Head", f, world_rot("Head", X, -58))
+        key("LeftUpperArm", f, world_rot("LeftUpperArm", X, -135 + 48 * ph))
+        key("RightUpperArm", f, world_rot("RightUpperArm", X, -135 - 48 * ph))
+        key("LeftLowerArm", f, world_rot("LeftLowerArm", X, -25 - 20 * max(0.0, ph)))
+        key("RightLowerArm", f, world_rot("RightLowerArm", X, -25 - 20 * max(0.0, -ph)))
+        key("LeftUpperLeg", f, world_rot("LeftUpperLeg", X, 18 * ph))
+        key("RightUpperLeg", f, world_rot("RightUpperLeg", X, -18 * ph))
+        key("LeftLowerLeg", f, world_rot("LeftLowerLeg", X, 18 + 16 * max(0.0, -ph)))
+        key("RightLowerLeg", f, world_rot("RightLowerLeg", X, 18 + 16 * max(0.0, ph)))
+        move(f, (0, 0, 0.25 * H + 0.02 * H * abs(ph)))
+    actions.append("Swim")
+
+    new_action("Block")  # defensive guard loop
+    for f, br in ((1, 0.0), (16, 1.0), (32, 0.0)):
+        crouch(f, 18)
+        key("LowerTorso", f, wr("LowerTorso", (X, 10), (Z, -14)))
+        key("UpperTorso", f, wr("UpperTorso", (X, 8 + 2 * br), (Z, 12)))
+        key("Head", f, wr("Head", (X, -8), (Z, 4)))
+        key("LeftUpperArm", f, wr("LeftUpperArm", (X, -48), (Z, -18)))
+        key("RightUpperArm", f, wr("RightUpperArm", (X, -42), (Z, 18)))
+        key("LeftLowerArm", f, world_rot("LeftLowerArm", X, -92))
+        key("RightLowerArm", f, world_rot("RightLowerArm", X, -86))
+        move(f, (0, 0, -0.02 * H - 0.008 * H * br))
+    actions.append("Block")
+
+    new_action("Interact")  # one shot: reach forward with right hand, press, return
+    reset(1)
+    for f, k in ((10, 1.0), (20, 1.0), (28, 0.4)):
+        key("UpperTorso", f, wr("UpperTorso", (X, 10 * k), (Z, 12 * k)))
+        key("LowerTorso", f, world_rot("LowerTorso", X, 5 * k))
+        key("Head", f, world_rot("Head", X, 8 * k))
+        key("RightUpperArm", f, world_rot("RightUpperArm", X, -75 * k))
+        key("RightLowerArm", f, world_rot("RightLowerArm", X, -18 * k))
+        key("LeftUpperArm", f, world_rot("LeftUpperArm", X, 8 * k))
+    reset(38)
+    actions.append("Interact")
+
     new_action("RangeOfMotion")
     reset(1)
     move(1, (0, 0, 0))

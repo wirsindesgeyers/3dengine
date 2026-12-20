@@ -39,6 +39,12 @@ export interface CreateOpts {
   candidates: number;
   silhouette_refine: boolean;
   engine: Engine;
+  metallic_max: number | null;
+  face_closeup: boolean;
+  symmetry_x: boolean;
+  style_from: string;
+  style_strength: number;
+  anim_intensity: number;
 }
 
 export const optsOf = (p: Project): CreateOpts => ({
@@ -60,6 +66,12 @@ export const optsOf = (p: Project): CreateOpts => ({
   candidates: p.settings.candidates ?? 1,
   silhouette_refine: p.settings.silhouette_refine ?? true,
   engine: p.settings.engine ?? "auto",
+  metallic_max: null,
+  face_closeup: false,
+  symmetry_x: false,
+  style_from: "",
+  style_strength: 0.75,
+  anim_intensity: 1,
 });
 
 /** The form fields of POST /api/jobs for one file (or a text prompt when `file` is null). */
@@ -89,6 +101,12 @@ export function createOptions(o: CreateOpts, p: Project, file: File | null, extr
     paint: o.paint || undefined,
     // Pixal3D always paints from one picture: a mesh, an untextured or a per-face creation cannot use it
     engine: o.engine === "pixal3d" && (!textured || o.paint) ? "auto" : o.engine,
+    metallic_max: textured && o.metallic_max !== null ? o.metallic_max : undefined,
+    face_closeup: textured && o.face_closeup ? true : undefined,
+    symmetry_x: textured && o.symmetry_x ? true : undefined,
+    style_from: textured && o.style_from ? o.style_from : undefined,
+    style_strength: textured && o.style_from ? o.style_strength : undefined,
+    anim_intensity: o.rig && Math.abs(o.anim_intensity - 1) > 0.05 ? o.anim_intensity : undefined,
     project_id: p.id,
     ...extra,
   };
@@ -115,8 +133,13 @@ export default function Composer({ project, job, sending, onSend }: {
 }) {
   const select = useStore((s) => s.select);
   const showToast = useStore((s) => s.showToast);
+  const allJobs = useStore((s) => s.jobs);
   const imageAI = useStore((s) => !!s.settings?.status.image);
   const pixal3d = useStore((s) => !!s.settings?.status.pixal3d?.available);
+  const styleAnchors = Object.values(allJobs)
+    .filter((j) => j.project_id === project.id && j.status === "done" && !!j.result?.maps?.baseColor)
+    .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))
+    .slice(0, 20);
   const [text, setText] = useState("");
   const [files, setFiles] = useState<Attachment[]>([]);
   const [multiMode, setMultiMode] = useState<"views" | "refs" | "batch">("views");
@@ -312,8 +335,22 @@ export default function Composer({ project, job, sending, onSend }: {
                     { value: "bird", label: "Ave" },
                     { value: "quadruped", label: "4 patas" },
                     { value: "serpent", label: "Sem patas (cobra)" },
+                    { value: "floating", label: "Flutuante" },
+                    { value: "winged_humanoid", label: "Alado" },
+                    { value: "arachnid", label: "Aracnídeo" },
                   ]}
                   onChange={(v) => setOpts({ ...opts, rig_type: v })}
+                />
+              </Row>
+              <Row label="Energia">
+                <Seg
+                  value={opts.anim_intensity}
+                  options={[
+                    { value: 0.7, label: "Pesado" },
+                    { value: 1, label: "Normal" },
+                    { value: 1.4, label: "Energético" },
+                  ]}
+                  onChange={(v) => setOpts({ ...opts, anim_intensity: v })}
                 />
               </Row>
               <div className="toggles">
@@ -370,6 +407,52 @@ export default function Composer({ project, job, sending, onSend }: {
               )}
               <Toggle checked={opts.silhouette_refine} onChange={(v) => setOpts({ ...opts, silhouette_refine: v })}
                 label="Ajustar bordas à imagem" hint="Alinha o contorno da malha com a silhueta de entrada" />
+              {textured && opts.paint !== "faces" && (
+                <Disclosure label="PBR e Style DNA">
+                  <Row label="Metálico máx">
+                    <Seg
+                      value={opts.metallic_max === null ? "auto" : String(opts.metallic_max)}
+                      options={[
+                        { value: "auto", label: "Auto" },
+                        { value: "0.25", label: "0,25" },
+                        { value: "0.1", label: "0,10" },
+                      ]}
+                      onChange={(v) => setOpts({ ...opts, metallic_max: v === "auto" ? null : Number(v) })}
+                    />
+                  </Row>
+                  <Toggle checked={opts.symmetry_x} onChange={(v) => setOpts({ ...opts, symmetry_x: v })}
+                    label="Simetria L↔R" hint="Espelha cor entre esquerda e direita na difusão" />
+                  <Toggle checked={opts.face_closeup} onChange={(v) => setOpts({ ...opts, face_closeup: v })}
+                    label="Close de rosto" hint="Reforça nitidez no terço superior / cabeça" />
+                  {styleAnchors.length > 0 && (
+                    <Row label="Style DNA">
+                      <select
+                        className="input narrow"
+                        value={opts.style_from}
+                        onChange={(e) => setOpts({ ...opts, style_from: e.target.value })}
+                        aria-label="Âncora de paleta Style DNA"
+                      >
+                        <option value="">Nenhum</option>
+                        {styleAnchors.map((a) => (
+                          <option key={a.id} value={a.id}>{(a.title || a.id).slice(0, 22)}</option>
+                        ))}
+                      </select>
+                    </Row>
+                  )}
+                  {opts.style_from && (
+                    <Row label={`Força DNA ${Math.round(opts.style_strength * 100)}%`}>
+                      <input
+                        type="range"
+                        min={0.25}
+                        max={1}
+                        step={0.05}
+                        value={opts.style_strength}
+                        onChange={(e) => setOpts({ ...opts, style_strength: Number(e.target.value) })}
+                      />
+                    </Row>
+                  )}
+                </Disclosure>
+              )}
               <Toggle checked={opts.batch} onChange={(v) => setOpts({ ...opts, batch: v })} label="Sem pressa" hint="Roda depois das outras criações" />
             </div>
           </Disclosure>

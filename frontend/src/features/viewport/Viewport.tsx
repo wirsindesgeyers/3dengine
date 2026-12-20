@@ -3,10 +3,10 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Suspense, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import * as THREE from "three";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
-import { cancelJob, inputUrl, isRigged, retryJob, runJobAction, uploadThumb } from "../../lib/api";
+import { cancelJob, diffModels, inputUrl, isRigged, retryJob, runJobAction, uploadThumb } from "../../lib/api";
 import { estimates, fmtEta } from "../../lib/eta";
 import { useStore } from "../../lib/store";
-import { WORKER_LABELS, type Backdrop, type Job, type ViewMode } from "../../lib/types";
+import { WORKER_LABELS, type Backdrop, type DiffReport, type Job, type ViewMode } from "../../lib/types";
 import { clipsOf } from "../../lib/clips";
 import { IconBone, IconBrush, IconCube, IconFrame, IconImage, IconSliders, IconSpark } from "../../ui/icons";
 import { useDismiss } from "../../ui/useDismiss";
@@ -14,12 +14,21 @@ import { Seg, Toggle } from "../projects/ProjectDialog";
 import AnimBar from "./AnimBar";
 import { playhead, useAnim } from "./anim";
 import { DetailsButton, ExportMenu } from "./Details";
+import JointInspector from "./JointInspector";
+import { buildPbrInspectorMaterial, type PbrChannel } from "./pbrInspector";
 
 const MODES: { value: ViewMode; label: string; title: string }[] = [
-  { value: "shaded", label: "Textura", title: "Cores e textura do modelo" },
+  { value: "shaded", label: "Textura", title: "Cores e iluminação PBR do modelo" },
   { value: "clay", label: "Clay", title: "Só a forma, em argila" },
-  { value: "wireframe", label: "Wire", title: "Malha de triângulos" },
+  { value: "wireframe", label: "Wire", title: "Malha de triângulos / quads" },
   { value: "normals", label: "Normais", title: "Direção das superfícies" },
+];
+
+const PBR_CHANNELS: { value: PbrChannel; label: string; title: string }[] = [
+  { value: "albedo", label: "Albedo", title: "Cor base pura (sem luz/sombra)" },
+  { value: "ao", label: "AO", title: "Oclusão ambiente (canal R do ORM)" },
+  { value: "roughness", label: "Roughness", title: "Rugosidade (canal G do ORM)" },
+  { value: "metallic", label: "Metallic", title: "Metalicidade (canal B do ORM)" },
 ];
 
 const BACKDROPS: Record<Backdrop, { bg: string; cell: string; section: string; label: string }> = {
@@ -27,6 +36,15 @@ const BACKDROPS: Record<Backdrop, { bg: string; cell: string; section: string; l
   neutral: { bg: "#3a3a3c", cell: "#4a4a4d", section: "#5c5c60", label: "Cinza" },
   light: { bg: "#ebebe8", cell: "#d7d7d3", section: "#bdbdb8", label: "Claro" },
 };
+
+type LightPreset = "studio" | "warm" | "cool" | "drama";
+const LIGHT_PRESETS: Record<LightPreset, { label: string; hemi: [string, string, number]; key: [string, number, [number, number, number]]; rim: [string, number] }> = {
+  studio: { label: "Estúdio", hemi: ["#e4e9ff", "#1a1b1f", 0.5], key: ["#ffffff", 1.4, [3, 5, 4]], rim: ["#ffffff", 0.45] },
+  warm: { label: "Quente", hemi: ["#ffe6c2", "#2b1d12", 0.6], key: ["#ffd9a3", 1.8, [4, 4, 3]], rim: ["#9bc1ff", 0.5] },
+  cool: { label: "Frio", hemi: ["#b7d0ff", "#101420", 0.45], key: ["#cfe2ff", 1.5, [-3, 5, 4]], rim: ["#ffd2a6", 0.35] },
+  drama: { label: "Contraste", hemi: ["#7c86a1", "#0c0c0f", 0.2], key: ["#fff4e0", 2.4, [4, 3.5, 2]], rim: ["#6ea8ff", 0.9] },
+};
+const LIGHT_ORDER: LightPreset[] = ["studio", "warm", "cool", "drama"];
 
 type Capture = MutableRefObject<(() => string | null) | null>;
 
@@ -55,6 +73,7 @@ function sendThumb(capture: Capture) {
 
 export default function Viewport() {
   const job = useStore((s) => (s.selectedId ? s.jobs[s.selectedId] : null));
+  const allJobs = useStore((s) => s.jobs);
   const viewMode = useStore((s) => s.viewMode);
   const setViewMode = useStore((s) => s.setViewMode);
   const backdrop = useStore((s) => s.backdrop);
@@ -73,6 +92,47 @@ export default function Viewport() {
   const rigged = !!job && isRigged(job);
   const [fitKey, setFitKey] = useState(0);
   const [showSource, setShowSource] = useState(true);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [compareId, setCompareId] = useState<string | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [diff, setDiff] = useState<DiffReport | null>(null);
+  const [jointsOpen, setJointsOpen] = useState(false);
+  const [showScale, setShowScale] = useState(false);
+  const [showSockets, setShowSockets] = useState(false);
+  const [light, setLight] = useState<LightPreset>("studio");
+  const viewMenuRef = useRef<HTMLDivElement>(null);
+  const cmpRef = useRef<HTMLDivElement>(null);
+  useDismiss(viewMenuRef, viewMenuOpen, () => setViewMenuOpen(false));
+  useDismiss(cmpRef, compareOpen, () => setCompareOpen(false));
+  const activePbr = PBR_CHANNELS.find((c) => c.value === viewMode) ?? null;
+  const viewCustomized = !!activePbr || light !== "studio" || showScale || showSockets || jointsOpen;
+  const comparable = useMemo(
+    () =>
+      Object.values(allJobs)
+        .filter((j) => j.status === "done" && j.id !== job?.id && j.result?.model_url)
+        .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))
+        .slice(0, 20),
+    [allJobs, job?.id],
+  );
+  const compareJob = compareId && allJobs[compareId]?.status === "done" && compareId !== job?.id ? allJobs[compareId] : null;
+  const compareUrl = compareJob?.result?.model_url ?? null;
+  useEffect(() => {
+    if (compareId && compareId === job?.id) setCompareId(null);
+  }, [compareId, job?.id]);
+  useEffect(() => {
+    if (!job?.id || !compareJob?.id) {
+      setDiff(null);
+      return;
+    }
+    let alive = true;
+    diffModels(compareJob.id, job.id)
+      .then((d) => alive && setDiff(d))
+      .catch(() => alive && setDiff(null));
+    return () => {
+      alive = false;
+    };
+  }, [job?.id, compareJob?.id]);
+  const hasSockets = Array.isArray(job?.result?.metrics?.sockets) && (job?.result?.metrics?.sockets?.length ?? 0) > 0;
 
   // --- GPU yield: snapshot the canvas, then unmount it (frees the WebGL context + its VRAM) ---
   const [override, setOverride] = useState(false);
@@ -93,11 +153,16 @@ export default function Viewport() {
     if (!gpuBusy) setOverride(false);
   }, [gpuBusy]);
 
-  // F frames the model
+  // F frames the model, Esc closes open viewport popovers
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select")) return;
       if (e.key === "f" || e.key === "F") setFitKey((k) => k + 1);
+      else if (e.key === "Escape") {
+        setViewMenuOpen(false);
+        setCompareOpen(false);
+        setJointsOpen(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -115,18 +180,124 @@ export default function Viewport() {
             </button>
           ))}
         </div>}
-        <div className="spacer" />
-        <div className="seg glass" role="group" aria-label="Fundo">
-          {(Object.keys(BACKDROPS) as Backdrop[]).map((b) => (
-            <button key={b} aria-pressed={backdrop === b} onClick={() => setBackdrop(b)} title={`Fundo ${BACKDROPS[b].label.toLowerCase()}`}>
-              <span className={`swatch sw-${b}`} />
-            </button>
-          ))}
-        </div>
         {url && (
-          <button className="btn sm glass" aria-pressed={showGrid} onClick={toggleGrid} title="Mostrar o chão quadriculado">
-            Chão
-          </button>
+          <div className="pbr-wrap" ref={viewMenuRef}>
+            <button
+              className="btn sm glass vp-view-btn"
+              aria-pressed={viewCustomized}
+              aria-expanded={viewMenuOpen}
+              onClick={() => setViewMenuOpen((o) => !o)}
+              title="Canais PBR, ambiente, luz e guias 3D"
+            >
+              <span>{activePbr ? activePbr.label : "Vista"}</span>
+              {viewCustomized && <i className="vp-dot" aria-hidden />}
+            </button>
+            {viewMenuOpen && (
+              <div className="menu vp-view-pop" role="dialog" aria-label="Opções de visualização">
+                <div className="vp-sec">
+                  <span className="vp-sec-title">Canal PBR</span>
+                  <div className="vp-chip-row">
+                    <button
+                      type="button"
+                      className={`chip-btn${viewMode === "shaded" ? " on" : ""}`}
+                      onClick={() => setViewMode("shaded")}
+                    >
+                      Completo
+                    </button>
+                    {PBR_CHANNELS.map((ch) => (
+                      <button
+                        key={ch.value}
+                        type="button"
+                        className={`chip-btn${viewMode === ch.value ? " on" : ""}`}
+                        title={ch.title}
+                        onClick={() => setViewMode(ch.value)}
+                      >
+                        {ch.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="vp-sec">
+                  <span className="vp-sec-title">Ambiente</span>
+                  <div className="vp-env-row">
+                    <div className="seg" role="group" aria-label="Fundo">
+                      {(Object.keys(BACKDROPS) as Backdrop[]).map((b) => (
+                        <button key={b} aria-pressed={backdrop === b} onClick={() => setBackdrop(b)} title={`Fundo ${BACKDROPS[b].label.toLowerCase()}`}>
+                          <span className={`swatch sw-${b}`} />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="vp-chip-row">
+                      {LIGHT_ORDER.map((lk) => (
+                        <button
+                          key={lk}
+                          type="button"
+                          className={`chip-btn${light === lk ? " on" : ""}`}
+                          onClick={() => setLight(lk)}
+                        >
+                          {LIGHT_PRESETS[lk].label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <div className="vp-sec">
+                  <span className="vp-sec-title">Guias</span>
+                  <div className="vp-chip-row">
+                    <button type="button" className={`chip-btn${showGrid ? " on" : ""}`} onClick={toggleGrid}>Chão</button>
+                    <button type="button" className={`chip-btn${showScale ? " on" : ""}`} onClick={() => setShowScale((v) => !v)} title="Referência de altura humana (1,75 m)">Escala 1,75m</button>
+                    {hasSockets && (
+                      <button type="button" className={`chip-btn${showSockets ? " on" : ""}`} onClick={() => setShowSockets((v) => !v)}>Sockets</button>
+                    )}
+                    {rigged && (
+                      <button
+                        type="button"
+                        className={`chip-btn${jointsOpen ? " on" : ""}`}
+                        onClick={() => {
+                          setJointsOpen((v) => !v);
+                          setViewMenuOpen(false);
+                        }}
+                      >
+                        Juntas (u,v,uy)
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        <div className="spacer" />
+        {url && comparable.length > 0 && (
+          <div className="cmp-wrap" ref={cmpRef}>
+            <button
+              className="btn sm glass"
+              aria-pressed={!!compareUrl}
+              aria-expanded={compareOpen}
+              onClick={() => (compareUrl ? setCompareId(null) : setCompareOpen((o) => !o))}
+              title={compareUrl ? "Sair da comparação lado a lado" : "Comparar lado a lado com outro modelo"}
+            >
+              {compareUrl ? "Fechar comparação" : "Comparar"}
+            </button>
+            {compareOpen && !compareUrl && (
+              <div className="menu cmp-menu" role="menu" aria-label="Escolher modelo para comparar">
+                {comparable.map((c) => (
+                  <button
+                    key={c.id}
+                    role="menuitem"
+                    onClick={() => {
+                      setCompareId(c.id);
+                      setCompareOpen(false);
+                      setFitKey((k) => k + 1);
+                    }}
+                  >
+                    <b>{c.title || c.id}</b>
+                    <span className="hint num">{c.id.slice(0, 8)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         )}
         {url && (
           <button className="icon-btn glass" onClick={() => setFitKey((k) => k + 1)} disabled={paused} title="Enquadrar  F" aria-label="Enquadrar o modelo">
@@ -156,21 +327,37 @@ export default function Viewport() {
         >
           <CaptureBridge target={capture} />
           <color attach="background" args={[bd.bg]} />
-          <hemisphereLight args={["#e4e9ff", "#1a1b1f", 0.5]} />
-          <directionalLight position={[3, 5, 4]} intensity={1.4} />
-          <directionalLight position={[-4, 2.5, -3]} intensity={0.45} />
+          <hemisphereLight args={LIGHT_PRESETS[light].hemi} />
+          <directionalLight position={LIGHT_PRESETS[light].key[2]} color={LIGHT_PRESETS[light].key[0]} intensity={LIGHT_PRESETS[light].key[1]} />
+          <directionalLight position={[-4, 2.5, -3]} color={LIGHT_PRESETS[light].rim[0]} intensity={LIGHT_PRESETS[light].rim[1]} />
           <Environment resolution={128}>
             <Lightformer form="rect" intensity={2} position={[2, 3, 3]} scale={[4, 2, 1]} />
             <Lightformer form="rect" intensity={0.8} position={[-3, 1, -2]} scale={[3, 3, 1]} />
             <Lightformer form="ring" intensity={0.6} position={[0, 4, -4]} scale={2} />
           </Environment>
           <Suspense fallback={<LoadingSignal />}>
-            <Bounds key={`${url}-${fitKey}`} fit clip observe margin={1.25}>
-              <Center top>
-                <Model url={url} mode={viewMode} clip={clip} skeleton={showSkeleton} onReady={() => sendThumb(capture)} />
-              </Center>
+            <Bounds key={`${url}-${compareUrl ?? ""}-${fitKey}`} fit clip observe margin={1.25}>
+              {compareUrl ? (
+                <group>
+                  <group position={[-0.95, 0, 0]}>
+                    <Center top>
+                      <Model url={url} mode={viewMode} clip={clip} skeleton={showSkeleton} sockets={showSockets ? job?.result?.metrics?.sockets : undefined} onReady={() => sendThumb(capture)} />
+                    </Center>
+                  </group>
+                  <group position={[0.95, 0, 0]}>
+                    <Center top>
+                      <Model url={compareUrl} mode={viewMode} clip={clip} skeleton={showSkeleton} />
+                    </Center>
+                  </group>
+                </group>
+              ) : (
+                <Center top>
+                  <Model url={url} mode={viewMode} clip={clip} skeleton={showSkeleton} sockets={showSockets ? job?.result?.metrics?.sockets : undefined} onReady={() => sendThumb(capture)} />
+                </Center>
+              )}
             </Bounds>
           </Suspense>
+          {showScale && <HumanScaleRef />}
           {showGrid && (
             <Grid infiniteGrid cellSize={0.1} sectionSize={0.5} cellColor={bd.cell} sectionColor={bd.section} fadeDistance={12} fadeStrength={1.5} />
           )}
@@ -180,7 +367,21 @@ export default function Viewport() {
 
       {url && !paused && modelLoading && <div className="vp-empty"><span className="vp-loading-text">Carregando modelo…</span></div>}
 
-      {url && !paused && (rigged || clips.length > 0) && <AnimBar clips={clips} />}
+      {url && compareJob && job && !paused && (
+        <div className="cmp-dock" aria-live="polite">
+          {diff && <DiffHud diff={diff} />}
+          <div className="cmp-labels" aria-hidden>
+            <span className="glass">Esq. {job.title || job.id.slice(0, 8)}</span>
+            <span className="glass">Dir. {compareJob.title || compareJob.id.slice(0, 8)}</span>
+          </div>
+        </div>
+      )}
+
+      {url && !paused && job && rigged && jointsOpen && (
+        <JointInspector jobId={job.id} onClose={() => setJointsOpen(false)} />
+      )}
+
+      {url && !paused && (rigged || clips.length > 0) && <AnimBar clips={clips} jobId={job?.id} />}
 
       {url && !paused && job && <ActionDock job={job} />}
 
@@ -283,7 +484,21 @@ function CaptureBridge({ target }: { target: Capture }) {
   return null;
 }
 
-function Model({ url, mode, clip, skeleton, onReady }: { url: string; mode: ViewMode; clip: string | null; skeleton: boolean; onReady?: () => void }) {
+function Model({
+  url,
+  mode,
+  clip,
+  skeleton,
+  sockets,
+  onReady,
+}: {
+  url: string;
+  mode: ViewMode;
+  clip: string | null;
+  skeleton: boolean;
+  sockets?: { name: string; bone: string; pos?: number[] }[];
+  onReady?: () => void;
+}) {
   const { scene, animations } = useGLTF(url);
   // SkeletonUtils.clone keeps skinned meshes bound to their own bones
   const root = useMemo(() => cloneSkinned(scene), [scene]);
@@ -314,14 +529,29 @@ function Model({ url, mode, clip, skeleton, onReady }: { url: string; mode: View
   }, [root, bounds]);
 
   useEffect(() => {
+    const disposables: { mats: THREE.Material[]; texs: THREE.Texture[] } = { mats: [], texs: [] };
+    const isPbr = mode === "albedo" || mode === "ao" || mode === "roughness" || mode === "metallic";
     root.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
       if (!mesh.userData.original) mesh.userData.original = mesh.material;
       const original = mesh.userData.original as THREE.Material;
-      mesh.material = mode === "shaded" ? (hasLook(original) ? original : materials.fallback) : materials[mode];
+      if (mode === "shaded") {
+        mesh.material = hasLook(original) ? original : materials.fallback;
+      } else if (isPbr) {
+        const built = buildPbrInspectorMaterial(original, mode);
+        mesh.material = built.material;
+        disposables.mats.push(built.material);
+        disposables.texs.push(...built.extraTextures);
+      } else {
+        mesh.material = materials[mode];
+      }
     });
     invalidate();
+    return () => {
+      disposables.mats.forEach((m) => m.dispose());
+      disposables.texs.forEach((t) => t.dispose());
+    };
   }, [root, mode, materials, invalidate]);
 
   // animation: play the chosen clip, rest pose otherwise. Pause, speed, loop and seeking come
@@ -402,7 +632,83 @@ function Model({ url, mode, clip, skeleton, onReady }: { url: string; mode: View
     };
   }, [skeleton, root, sceneRoot, invalidate]);
 
+  // socket gizmos: bright colored spheres attached to the corresponding bone so attachment points are visible
+  useEffect(() => {
+    if (!sockets || sockets.length === 0) return;
+    const markers: THREE.Mesh[] = [];
+    const geo = new THREE.SphereGeometry(0.035, 12, 12);
+    const mat = new THREE.MeshBasicMaterial({ color: "#34d399", depthTest: false, transparent: true, opacity: 0.9 });
+    root.traverse((o) => {
+      const hit = sockets.find((s) => s.bone === o.name || s.name === o.name);
+      if (!hit) return;
+      const m = new THREE.Mesh(geo, mat);
+      m.renderOrder = 15;
+      o.add(m);
+      markers.push(m);
+    });
+    invalidate();
+    return () => {
+      markers.forEach((m) => m.parent?.remove(m));
+      geo.dispose();
+      mat.dispose();
+      invalidate();
+    };
+  }, [sockets, root, invalidate]);
+
   return <primitive object={root} />;
+}
+
+/** Translucent 1.75 m human silhouette placed beside the model for instant scale checking. */
+function HumanScaleRef() {
+  return (
+    <group position={[1.15, 0, 0]} aria-hidden>
+      <mesh position={[0, 0.8, 0]}>
+        <capsuleGeometry args={[0.19, 1.0, 6, 12]} />
+        <meshBasicMaterial color="#60a5fa" transparent opacity={0.18} depthWrite={false} />
+      </mesh>
+      <mesh position={[0, 1.62, 0]}>
+        <sphereGeometry args={[0.13, 12, 12]} />
+        <meshBasicMaterial color="#60a5fa" transparent opacity={0.24} depthWrite={false} />
+      </mesh>
+    </group>
+  );
+}
+
+const DIFF_LABELS: [string, string, boolean][] = [
+  ["tris", "Tris", true],
+  ["vram_est_mb", "VRAM MB", true],
+  ["metallic_mean", "Met.", false],
+  ["roughness_mean", "Rgh.", false],
+  ["ao_mean", "AO", false],
+  ["stretch_max", "Stretch", true],
+  ["torn_pct", "Rasgo%", true],
+  ["foot_slide_h", "Slide", true],
+];
+
+function DiffHud({ diff }: { diff: DiffReport }) {
+  const rows = DIFF_LABELS.filter(([k]) => diff.deltas[k] && Math.abs(diff.deltas[k].delta) > 1e-4);
+  if (!rows.length && !diff.clips_added.length && !diff.clips_removed.length) return null;
+  return (
+    <div className="diff-hud glass" role="status" aria-label="Diferenças entre modelos">
+      {rows.map(([key, label, lowerGood]) => {
+        const d = diff.deltas[key];
+        const cls = Math.abs(d.delta) < 1e-3 ? "" : (lowerGood ? d.delta < 0 : d.delta > 0) ? "good" : "bad";
+        const sign = d.delta > 0 ? "+" : "";
+        const val = Number.isInteger(d.delta) ? d.delta : d.delta.toFixed(2);
+        return (
+          <span key={key} className={`diff-pill ${cls}`} title={`${d.before} → ${d.after}`}>
+            {label} <b className="num">{sign}{val}</b>
+          </span>
+        );
+      })}
+      {diff.clips_added.length > 0 && (
+        <span className="diff-pill good" title={diff.clips_added.join(", ")}>+{diff.clips_added.length} clips</span>
+      )}
+      {diff.clips_removed.length > 0 && (
+        <span className="diff-pill bad" title={diff.clips_removed.join(", ")}>-{diff.clips_removed.length} clips</span>
+      )}
+    </div>
+  );
 }
 
 /** Untextured glTF exports come with a flat white default; prefer our neutral PBR then. */
@@ -486,6 +792,9 @@ function ActionDock({ job }: { job: Job }) {
               { value: "bird", label: "Ave" },
               { value: "quadruped", label: "4 patas" },
               { value: "serpent", label: "Sem patas (cobra)" },
+              { value: "floating", label: "Flutuante" },
+              { value: "winged_humanoid", label: "Alado" },
+              { value: "arachnid", label: "Aracnídeo" },
             ]}
             onChange={(v) => setRigType(v)}
           />

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Protocol
 
-from . import bird, humanoid, quadruped, serpent
+from . import arachnid, bird, floating, humanoid, quadruped, serpent, winged_humanoid
 
 
 class Archetype(Protocol):
@@ -25,6 +25,9 @@ ARCHETYPES: dict[str, Any] = {
     "bird": bird,
     "quadruped": quadruped,
     "serpent": serpent,
+    "floating": floating,
+    "winged_humanoid": winged_humanoid,
+    "arachnid": arachnid,
 }
 
 REQUIRED_HOOKS = ("detect", "joints", "bones", "weights", "clips", "torso_bone")

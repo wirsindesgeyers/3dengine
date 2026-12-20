@@ -35,6 +35,7 @@ from rig_profiles import EXPORT_TO_PROFILE, remap_skeleton  # noqa: E402
 args = sys.argv[sys.argv.index("--") + 1 :]
 src, out_dir, fmt = args[:3]
 height_studs = float(args[3]) if len(args) > 3 and args[3] else 0.0
+clips_filter = [c.strip() for c in (args[4] if len(args) > 4 else "").split(",") if c.strip()]
 out = Path(out_dir)
 out.mkdir(parents=True, exist_ok=True)
 
@@ -48,6 +49,19 @@ for arm in [o for o in bpy.data.objects if o.type == "ARMATURE"]:
         if shape is not None and shape.name in bpy.data.objects:
             bpy.data.objects.remove(shape, do_unlink=True)
 bpy.ops.object.select_all(action="SELECT")
+
+if clips_filter:
+    keep = {c.lower() for c in clips_filter}
+    for arm in [o for o in bpy.data.objects if o.type == "ARMATURE" and o.animation_data]:
+        for tr in list(arm.animation_data.nla_tracks):
+            if tr.name.lower() not in keep:
+                arm.animation_data.nla_tracks.remove(tr)
+        if arm.animation_data.action and arm.animation_data.action.name.lower() not in keep:
+            arm.animation_data.action = None
+    for act in list(bpy.data.actions):
+        if act.name.lower() not in keep:
+            bpy.data.actions.remove(act, do_unlink=True)
+    print(f"CLIPS_FILTER kept={sorted(a.name for a in bpy.data.actions)}", flush=True)
 
 # glTF textures arrive packed (no file on disk): give each one a real file next to the
 # export, so OBJ/FBX/USD can reference or embed them
@@ -288,6 +302,9 @@ elif fmt == "roblox":
     path = out / "model.glb"
     call(bpy.ops.export_scene.gltf, filepath=str(path), export_format="GLB", export_animation_mode="NLA_TRACKS",
          export_image_format="JPEG")
+elif fmt == "glb":
+    path = out / "model.glb"
+    call(bpy.ops.export_scene.gltf, filepath=str(path), export_format="GLB", export_animation_mode="NLA_TRACKS")
 elif fmt == "gltf":
     path = out / "model.gltf"
     call(bpy.ops.export_scene.gltf, filepath=str(path), export_format="GLTF_SEPARATE", export_animation_mode="NLA_TRACKS")

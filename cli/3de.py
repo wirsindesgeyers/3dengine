@@ -62,7 +62,7 @@ FORMATS = ("glb", "gltf", "obj", "fbx", "stl", "ply", "usdz", "roblox", "godot",
 TARGETS = ("roblox", "godot", "unity", "unreal", "print3d", "free")
 TEX_STYLES = ("none", "psx", "pixel", "lowres")
 KINDS = ("character", "creature", "object", "lowpoly", "roblox", "print3d")
-RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent")
+RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent", "floating", "winged_humanoid", "arachnid")
 MAX_FETCH_MB = 25
 ENGINES = ("auto", "hunyuan", "pixal3d")
 POSES = ("auto", "tpose", "apose", "keep")
@@ -703,6 +703,18 @@ def cmd_create(args) -> int:
         fields["candidates"] = args.candidates
     if args.silhouette_refine is not None:
         fields["silhouette_refine"] = args.silhouette_refine
+    if getattr(args, "metallic_max", None) is not None:
+        fields["metallic_max"] = args.metallic_max
+    if getattr(args, "face_closeup", None) is not None:
+        fields["face_closeup"] = args.face_closeup
+    if getattr(args, "symmetry_x", None) is not None:
+        fields["symmetry_x"] = args.symmetry_x
+    if getattr(args, "patch_box", None):
+        fields["patch_box"] = args.patch_box
+    if getattr(args, "style_from", None):
+        fields["style_from"] = args.style_from
+    if getattr(args, "style_strength", None) is not None:
+        fields["style_strength"] = args.style_strength
     if getattr(args, "pose", None):
         fields["pose"] = args.pose
         if args.pose in ("tpose", "apose") and direct:
@@ -809,9 +821,121 @@ def cmd_get(args) -> int:
     dest = Path(args.out or ".").expanduser().resolve()
     if not dest.suffix:
         dest.mkdir(parents=True, exist_ok=True)
-    print(f"exportando ({args.fmt})… formatos além de glb passam pelo Blender e levam alguns segundos", file=sys.stderr)
-    f = download(f"/api/jobs/{args.job}/export/{args.fmt}", dest)
+    print(f"exportando ({args.fmt})… formatos além de glb (ou com --clips) passam pelo Blender e levam alguns segundos", file=sys.stderr)
+    url = f"/api/jobs/{args.job}/export/{args.fmt}"
+    if args.clips:
+        url += "?clips=" + urllib.parse.quote(",".join(c.strip() for c in args.clips.split(",") if c.strip()))
+    f = download(url, dest)
     out(args, {"path": str(f)}, f"salvo: {f}")
+    return 0
+
+
+def cmd_verify(args) -> int:
+    r = api("GET", f"/api/jobs/{args.job}/verify?target={urllib.parse.quote(args.target)}")
+    lines = [f"verify {r['job_id']} ({r['target']}): {r['verdict'].upper()} · nota {r['score']}/100"]
+    for k, ax in r["axes"].items():
+        if ax["status"] != "skip":
+            lines.append(f"  {k:<12} {ax['status'].upper():<4} {'; '.join(ax.get('notes') or [])}")
+    for c in r["suggested_calls"]:
+        lines.append(f"  -> {c['tool']}({c['args']}): {c['why']}")
+    out(args, r, "\n".join(lines))
+    return 0
+
+
+def cmd_diff(args) -> int:
+    r = api("GET", f"/api/diff?a={urllib.parse.quote(args.before)}&b={urllib.parse.quote(args.after)}")
+    lines = [f"diff {args.before} -> {args.after}"]
+    for s in r["improved"]:
+        lines.append(f"  + {s}")
+    for s in r["regressed"]:
+        lines.append(f"  - {s}")
+    out(args, r, "\n".join(lines))
+    return 0
+
+
+def cmd_anim_compose(args) -> int:
+    src = Path(args.file).expanduser().resolve()
+    if not src.is_file():
+        raise CliError(f"arquivo não encontrado: {src}")
+    recipe = json.loads(src.read_text(encoding="utf-8"))
+    body = {
+        "name": args.name or recipe.get("name") or src.stem,
+        "keyframes": recipe["keyframes"] if isinstance(recipe, dict) else recipe,
+        "loop": args.loop or (recipe.get("loop", False) if isinstance(recipe, dict) else False),
+        "fps": int(recipe.get("fps", 30)) if isinstance(recipe, dict) else 30,
+    }
+    r = api("POST", f"/api/jobs/{args.job}/compose-animation", body, timeout=300)
+    out(args, r, f"compose ok: clip={r['clip']} ({r['frames']} frames) -> {r['model_url']}"
+        + (f" | strip: {r['strip_url']}" if r.get("strip_url") else ""))
+    return 0
+
+
+def cmd_export_pack(args) -> int:
+    pid = project_of(args.project)["id"]
+    body: dict = {"fmt": args.fmt, "target": args.target, "with_icons": not args.no_icons}
+    if args.out:
+        body["out_dir"] = str(Path(args.out).expanduser().resolve())
+    if args.clips:
+        body["clips"] = [c.strip() for c in args.clips.split(",") if c.strip()]
+    r = api("POST", f"/api/projects/{pid}/export-pack", body, timeout=600)
+    out(args, r, f"pack exportado: {r['asset_count']} asset(s) -> {r['path']} (manifest: {r['manifest']})")
+    return 0
+
+
+def cmd_batch(args) -> int:
+    pid = project_of(args.project)["id"]
+    src = Path(args.file).expanduser().resolve()
+    if not src.is_file():
+        raise CliError(f"arquivo não encontrado: {src}")
+    lines = [ln.strip() for ln in src.read_text(encoding="utf-8").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not lines:
+        raise CliError("nenhum prompt encontrado no arquivo")
+    body: dict = {"prompts": lines}
+    for key, val in (
+        ("visual", args.visual),
+        ("kind", args.kind),
+        ("target_tris", args.tris),
+        ("height_m", args.height),
+        ("metallic_max", args.metallic_max),
+        ("style", args.style),
+    ):
+        if val is not None:
+            body[key] = val
+    r = api("POST", f"/api/projects/{pid}/batch", body)
+    out(args, r, f"lote enfileirado: {r['count']} asset(s) no projeto {pid}")
+    return 0
+
+
+def cmd_audit(args) -> int:
+    pid = project_of(args.project)["id"]
+    r = api("GET", f"/api/projects/{pid}/audit?target={urllib.parse.quote(args.target)}")
+    lines = [
+        f"auditoria ({r['target']}): nota {r['score']}/100 ({r['grade']}) · {r['asset_count']} asset(s)",
+        f"  triângulos: {r['total_tris']:,} · VRAM texturas est.: {r['estimated_tex_vram_mb']:.1f} MB · PBR: {r['pbr_ready_pct']:.0f}%",
+        f"  retopo: {r['retopo_count']} · rigados: {r['rigged_count']} · sockets: {r['sockets_total']} · alertas: {len(r['warnings'])}",
+    ]
+    for w in r["warnings"][:12]:
+        lines.append(f"  - [{w['job_id']}] {w['title']}: {w['warning']}")
+    out(args, r, "\n".join(lines))
+    return 0
+
+
+def cmd_icon(args) -> int:
+    dest = Path(args.out or f"{args.job}_icon.png").expanduser().resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    url = f"/api/jobs/{args.job}/icon?size={args.size}&yaw={args.yaw}&elev={args.elev}"
+    f = download(url, dest)
+    out(args, {"path": str(f)}, f"ícone salvo: {f}")
+    return 0
+
+
+def cmd_anim_import(args) -> int:
+    src = Path(args.file).expanduser().resolve()
+    if not src.is_file():
+        raise CliError(f"arquivo não encontrado: {src}")
+    body, ctype = multipart({"name": args.name or ""}, [("file", src)])
+    r = json.loads(request("POST", f"/api/jobs/{args.job}/retarget", body, ctype, timeout=240))
+    out(args, r, f"retarget ok: clip={r['clip']} ({r['frames']} frames, {r['mapped_bones']} ossos) -> {r['model_url']}")
     return 0
 
 
@@ -870,6 +994,8 @@ def cmd_rig(args) -> int:
         body["rig_type"] = args.rig_type
     if args.arm_lift:
         body["arm_lift"] = args.arm_lift
+    if getattr(args, "anim_intensity", None) is not None:
+        body["anim_intensity"] = args.anim_intensity
     if args.guidance is not None:
         raw = args.guidance.strip()
         try:
@@ -1171,6 +1297,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--save-to", help="pasta para salvar a imagem baixada de uma URL")
     p.add_argument("--rig-type", choices=RIG_TYPES, help="tipo de esqueleto: auto, humanoid, bird (ave/galinha), quadruped, serpent (cobra/minhoca, sem patas)")
     p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8; padrão 3 no geometrico, 1 nos outros)")
+    p.add_argument("--metallic-max", type=float, help="teto opcional para o canal metálico PBR (0..1, ex.: 0.25 para criaturas orgânicas escuras/úmidas)")
+    p.add_argument("--patch-box", help="reprojeção localizada x0,y0,x1,y1 (0..1) na foto frontal")
+    p.add_argument("--style-from", help="ID de um modelo âncora para casar paleta/contraste OKLab (Style DNA grátis)")
+    p.add_argument("--style-strength", type=float, help="força do blend de Style DNA (0..1, padrão 0.75)")
+    tristate(p, "face-closeup", "reforça projeção frontal no rosto/cabeça (personagens/criaturas)")
+    tristate(p, "symmetry-x", "aplica simetria suave esquerda/direita na textura PBR")
     tristate(p, "ai-rig", "camada de IA de visão no rigging (padrão: ligada quando configurada)")
     tristate(p, "ai-back", "costas desenhadas pela IA de imagem (paga)")
     tristate(p, "sheet-paint", "folha única como textura no modo geometrico (padrão: ligada)")
@@ -1202,7 +1334,56 @@ def main(argv: list[str] | None = None) -> int:
     p = add("get", cmd_get, "baixa o modelo")
     p.add_argument("job")
     p.add_argument("--fmt", choices=FORMATS, default="glb")
+    p.add_argument("--clips", help="lista separada por vírgula dos clips a manter no export (ex.: Idle,Walk,Run)")
     p.add_argument("--out", help="pasta ou caminho do arquivo (padrão: pasta atual)")
+
+    p = add("audit", cmd_audit, "audita triângulos, VRAM estimada, PBR, retopo, sockets e alertas de um projeto")
+    p.add_argument("-p", "--project", help="id ou nome do projeto (padrão: o mais recente)")
+    p.add_argument("--target", choices=TARGETS, default="roblox")
+
+    p = add("batch", cmd_batch, "enfileira um lote consistente de prompts texto->3D a partir de um arquivo .txt (1 por linha)")
+    p.add_argument("file", help="arquivo texto com 1 descrição por linha")
+    p.add_argument("-p", "--project", help="id ou nome do projeto (padrão: o mais recente)")
+    p.add_argument("--visual", choices=LOOKS)
+    p.add_argument("--kind", choices=KINDS)
+    p.add_argument("--tris", type=int)
+    p.add_argument("--height", type=float)
+    p.add_argument("--metallic-max", type=float)
+    p.add_argument("--style")
+
+    p = add("icon", cmd_icon, "renderiza ícone 2D RGBA transparente do modelo (inventário/UI)")
+    p.add_argument("job")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--yaw", type=float, default=35.0)
+    p.add_argument("--elev", type=float, default=18.0)
+    p.add_argument("--out", help="caminho do PNG")
+
+    p = add("anim-import", cmd_anim_import, "retarget de animação .bvh ou Mixamo .fbx para um modelo com esqueleto")
+    p.add_argument("job")
+    p.add_argument("file")
+    p.add_argument("--name", help="nome do novo clip")
+
+    p = add("verify", cmd_verify, "QA técnico completo em 1 chamada com verdict e ações sugeridas")
+    p.add_argument("job")
+    p.add_argument("--target", choices=TARGETS, default="roblox")
+
+    p = add("diff", cmd_diff, "compara deltas numéricos (antes vs depois) entre dois modelos")
+    p.add_argument("before")
+    p.add_argument("after")
+
+    p = add("anim-compose", cmd_anim_compose, "compila receita JSON de keyframes em uma nova animação no Blender")
+    p.add_argument("job")
+    p.add_argument("file", help="arquivo JSON com keyframes")
+    p.add_argument("--name", help="nome do clip")
+    p.add_argument("--loop", action="store_true")
+
+    p = add("export-pack", cmd_export_pack, "exporta projeto inteiro com manifest.json e ícones RGBA")
+    p.add_argument("-p", "--project", help="id ou nome do projeto (padrão: o mais recente)")
+    p.add_argument("--fmt", choices=FORMATS, default="glb")
+    p.add_argument("--target", choices=TARGETS, default="roblox")
+    p.add_argument("--clips", help="filtro CSV de clips")
+    p.add_argument("--out", help="pasta de destino")
+    p.add_argument("--no-icons", action="store_true")
 
     p = add("fetch", cmd_fetch, "baixa uma imagem da web (referência/inspiração)")
     p.add_argument("url")
@@ -1233,6 +1414,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job")
     p.add_argument("--rig-type", choices=RIG_TYPES, help="auto (detecta), humanoid, bird (ave/galinha), quadruped, serpent (cobra/minhoca, sem patas)")
     p.add_argument("--arm-lift", choices=("normal", "low"))
+    p.add_argument("--anim-intensity", type=float, help="energia das animações (0.4 sutil .. 1.0 padrão .. 1.8 enérgico)")
     p.add_argument("--region", action="append", help="x0,y0,x1,y1:follow (ex.: 0.1,0.2,0.4,0.6:not_arms)")
     p.add_argument("--no-rigid-islands", action="store_true")
     p.add_argument("--no-animations", action="store_true")

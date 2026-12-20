@@ -400,9 +400,44 @@ def run_finish_inline(
                     ref_stats["turnaround"] = side_stats
 
                 if bool(p.get("reference_projection", True)):
-                    tex_t = (out * (1.0 - w_blend) + rgb * w_blend).clamp(0.0, 1.0)
+                    w_apply = w_blend
+                    patch_box = p.get("patch_box")
+                    if isinstance(patch_box, (list, tuple)) and len(patch_box) == 4:
+                        # Optional localized projection mask inside normalized [x0, y0, x1, y1] on the reference photo
+                        bx0, by0, bx1, by1 = (max(0.0, min(1.0, float(v))) for v in patch_box)
+                        ys = torch.linspace(0.0, 1.0, view.shape[0], device=view.device)[:, None]
+                        xs = torch.linspace(0.0, 1.0, view.shape[1], device=view.device)[None, :]
+                        pm = ((xs >= bx0) & (xs <= bx1) & (ys >= by0) & (ys <= by1)).float()[..., None]
+                        p_view = view * pm
+                        p_rgb, p_w = project(render, p_view, strength, azim=azim, elev=elev)
+                        w_apply = feather_mask(p_w) if use_feather else p_w
+                        rgb = p_rgb
+                        ref_stats["patch_box"] = [bx0, by0, bx1, by1]
+                    tex_t = (out * (1.0 - w_apply) + rgb * w_apply).clamp(0.0, 1.0)
+                    # Optional high-resolution head/face reinforcement for characters and creatures
+                    if bool(p.get("face_closeup", False)) and not patch_box:
+                        try:
+                            h_cut = int(view.shape[0] * 0.42)
+                            face_view = torch.zeros_like(view)
+                            face_view[:h_cut] = view[:h_cut]
+                            f_rgb, f_w = project(render, face_view, min(1.0, strength * 1.1), azim=azim, elev=elev)
+                            f_w = (feather_mask(f_w) if use_feather else f_w) * 0.45
+                            tex_t = (tex_t * (1.0 - f_w) + f_rgb * f_w).clamp(0.0, 1.0)
+                            ref_stats["face_closeup"] = True
+                        except Exception as e:  # noqa: BLE001 — optional boost
+                            ctx.log(f"face_closeup failed: {e}", "warning")
                 else:
                     tex_t = out
+                if bool(p.get("symmetry_x", False)):
+                    # Optional soft X-axis symmetry blend between left/right mirrored texels
+                    try:
+                        mir_view = torch.flip(view, dims=[1])
+                        m_rgb, m_w = project(render, mir_view, strength * 0.85, azim=-azim, elev=elev)
+                        m_w = feather_mask(m_w) if use_feather else m_w
+                        tex_t = (tex_t * (1.0 - m_w * 0.5) + m_rgb * (m_w * 0.5)).clamp(0.0, 1.0)
+                        ref_stats["symmetry_x"] = True
+                    except Exception as e:  # noqa: BLE001 — optional symmetry
+                        ctx.log(f"symmetry_x failed: {e}", "warning")
                 ref_stats["gap_texels"] = gap_n
                 ref_stats["feather"] = use_feather
                 ref_stats["coverage"] = round(float((w_blend > 0.05).float().mean()), 4)
@@ -426,6 +461,27 @@ def run_finish_inline(
                         ctx.log(f"moge normal projection failed: {e}", "warning")
             del render
         timings["front_s"] = round(time.perf_counter() - t, 2)
+
+    # Optional Style DNA transfer (OKLab 3-band palette + contrast match from an approved anchor asset).
+    style_ref_albedo = p.get("style_ref_albedo")
+    if style_ref_albedo and Path(style_ref_albedo).is_file():
+        try:
+            with Image.open(style_ref_albedo) as sim:
+                s_np = np.asarray(sim.convert("RGB").resize((tex_size, tex_size), Image.BILINEAR), np.float32) / 255.0
+            s_t = torch.from_numpy(s_np).to(tex_t.device)
+            cov_mask = torch.from_numpy(covered).to(tex_t.device)
+            ref_valid = (s_t.max(dim=-1).values > 0.02)
+            if not ref_valid.any():
+                ref_valid = torch.ones_like(cov_mask)
+            if cov_mask.any():
+                matched, dna_stats = match_oklab(
+                    tex_t, s_t, cov_mask, bands=int(p.get("color_bands", 3)), ref_mask=ref_valid
+                )
+                strength_dna = max(0.0, min(1.0, float(p.get("style_strength", 0.75))))
+                tex_t = (tex_t * (1.0 - strength_dna) + matched * strength_dna).clamp(0.0, 1.0)
+                ref_stats["style_dna"] = {**dna_stats, "strength": strength_dna, "anchor": str(Path(style_ref_albedo).name)}
+        except Exception as e:  # noqa: BLE001 — optional style DNA
+            ctx.log(f"style_dna failed: {e}", "warning")
 
     albedo = (tex_t.clamp(0, 1).cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
     albedo = extend_charts(albedo, covered)
@@ -458,8 +514,14 @@ def run_finish_inline(
     albedo_img.save(buf, format="JPEG", quality=92)
     mr_out_img = None
     ao_stats = None
+    metallic_max_raw = p.get("metallic_max")
+    metallic_cap = None
+    if metallic_max_raw is not None:
+        metallic_cap = max(0.0, min(1.0, float(metallic_max_raw)))
     if mr_img is not None:
         mr_arr = np.asarray(mr_img, np.uint8).copy()
+        if metallic_cap is not None and metallic_cap < 0.999:
+            mr_arr[..., 2] = np.minimum(mr_arr[..., 2], int(round(metallic_cap * 255.0)))
         try:
             t_ao = time.perf_counter()
             ao_u8, ao_stats = bake_ambient_occlusion(
@@ -523,6 +585,9 @@ def run_finish_inline(
         res["ao_mean"] = round(float(cov_px[:, 0].mean()), 4)
         res["roughness_mean"] = round(float(cov_px[:, 1].mean()), 4)
         res["metallic_mean"] = round(float(cov_px[:, 2].mean()), 4)
+        if metallic_cap is not None and metallic_cap < 0.999:
+            res["metallic_max"] = round(metallic_cap, 3)
+            res["metallic_clamped"] = True
     if ao_stats:
         res["ao_bake"] = ao_stats
     return res

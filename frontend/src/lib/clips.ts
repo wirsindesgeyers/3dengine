@@ -23,6 +23,15 @@ export const CLIP_LABEL: Record<string, string> = {
   Kick: "Chute",
   Hit: "Levando golpe",
   Fall: "Caindo",
+  Die: "Morrendo",
+  StrafeLeft: "Lateral esq.",
+  StrafeRight: "Lateral dir.",
+  Carry: "Carregando",
+  Swim: "Nadando",
+  Block: "Defendendo",
+  Interact: "Interagindo",
+  Hover: "Flutuando",
+  Sway: "Balançando",
   RangeOfMotion: "Teste de articulações",
 };
 
@@ -36,9 +45,10 @@ export const GROUPS: { id: ClipGroup; label: string; hint?: string }[] = [
 /** Older rigs only list the names; their group comes from here. */
 const GROUP_OF: Record<string, ClipGroup> = {
   Idle: "move", Walk: "move", Run: "move", Sidewinding: "move", Concertina: "move", Fly: "move", Jump: "move", Crouch: "move",
-  Attack: "action", Kick: "action", Hit: "action", Fall: "action", RangeOfMotion: "test",
+  StrafeLeft: "move", StrafeRight: "move", Carry: "move", Swim: "move",
+  Attack: "action", Kick: "action", Hit: "action", Fall: "action", Die: "action", Block: "action", Interact: "action", RangeOfMotion: "test",
 };
-const ONE_SHOT = new Set(["Fall"]);
+const ONE_SHOT = new Set(["Fall", "Die", "Interact"]);
 
 export function clipsOf(m: MeshMetrics | undefined): ClipInfo[] {
   if (m?.clips?.length) {

@@ -52,7 +52,8 @@ scene.render.engine = "BLENDER_WORKBENCH"
 sh = scene.display.shading
 scene.display.render_aa = "8"
 scene.render.resolution_x = scene.render.resolution_y = TILE
-scene.render.film_transparent = False
+scene.render.film_transparent = bool(spec.get("transparent", False))
+scene.render.image_settings.color_mode = "RGBA" if scene.render.film_transparent else "RGB"
 scene.world = bpy.data.worlds.new("bg")
 scene.world.color = (0.32, 0.32, 0.34)
 scene.view_settings.view_transform = "Standard"

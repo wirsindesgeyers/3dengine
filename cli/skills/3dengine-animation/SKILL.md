@@ -12,13 +12,16 @@ O rig gera os clips junto com o esqueleto (salvo `animations=False`). Para confe
 
 ## 1. Clips por arquétipo
 
-- **humanoid**: `Idle, Walk, Run, Jump, Land, Fall, Crouch, Sit, Attack, Kick, Hit, Wave, Cheer, Point, Dance, Nod, HeadShake, LookAround, RangeOfMotion`
+- **humanoid**: `Idle, Walk, Run, StrafeLeft, StrafeRight, Carry, Swim, Jump, Land, Fall, Die, Crouch, Sit, Attack, Kick, Hit, Block, Interact, Wave, Cheer, Point, Dance, Nod, HeadShake, LookAround, RangeOfMotion`
 - **bird**: `Idle, Walk, Run, Jump, Fall, Crouch, Attack, Fly, LookAround, Cheer`
 - **quadruped**: `Idle, Walk, Run, Jump, Fall, Crouch, Attack, LookAround`
 - **serpent**: `Idle, Sidewinding, Concertina, Attack, Hit, Fall, LookAround`
+- **floating**: `Idle, Hover, Sway, Attack, Hit, Fall, LookAround`
+- **winged_humanoid**: todos do `humanoid` + `Fly`
+- **arachnid**: `Idle, Walk, Run, Attack, Hit, Fall, LookAround`
 
 O resultado do rig traz `clips: [{name, group, loop, frames}]` (`group` ∈ `move | action | gesture | test`).
-- **Uma vez só** (sem loop): `Jump, Land, Fall, Attack, Kick, Hit`. O resto repete.
+- **Uma vez só** (sem loop): `Jump, Land, Fall, Die, Attack, Kick, Hit, Interact`. O resto repete.
 - **30 fps.** `Walk` e `Run` são ciclos fechados (último quadro retorna ao primeiro).
 - `RangeOfMotion` é **só de teste** (juntas até o limite): não entregue como clip de jogo.
 
@@ -35,9 +38,9 @@ Se o modelo nasceu em T/A-pose, os clips partem de **pose neutra** (braços para
 3. Peças rígidas (chapéu, escudo) acompanham o osso certo.
 4. Informe ao usuário quais clips você conferiu e quais não.
 
-## 4. Limites
+## 4. Exportação seletiva e limites
 
-Não há filtro `clips=[...]` nem animação customizada por texto — para movimento próprio, exporte e anime na engine. Aves, quadrúpedes e serpentes foram menos validados que o humanoide: revise com mais atenção em [3dengine-workbench](../3dengine-workbench/SKILL.md).
+Use `export_model(job_id, out, fmt="roblox"|"godot"|"fbx_lod"|"unreal"|"glb", clips=["Idle", "Walk", "Die"])` (ou `3de get <id> --clips Idle,Walk`) para levar só os clips que o jogo usa. O rig também mede contato/deslize dos pés (`foot_contact` em `inspect_rig`). Não há animação customizada por texto — para movimento próprio, exporte e anime na engine.
 
 ## Próximos passos (siga o link)
 

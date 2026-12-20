@@ -53,27 +53,85 @@ def joints_uv(metrics: dict[str, Any]) -> dict[str, dict[str, float]]:
     return out
 
 
-def draw_skeleton(raw_png: bytes, uv: dict[str, dict[str, float]]) -> bytes:
-    """The body map with a 0..1 grid, the bones and every joint labelled with its name."""
-    with PILImage.open(io.BytesIO(raw_png)) as im:
-        rgb = im.convert("RGB")
-    d = ImageDraw.Draw(rgb)
-    w, h = rgb.size
+def _draw_panel(
+    rgb: PILImage.Image,
+    uv: dict[str, dict[str, float]],
+    *,
+    title: str,
+    x_key: str,
+    flip_x: bool = False,
+    subtitle: str = "",
+) -> PILImage.Image:
+    """Draw a 0..1 coordinate grid, bones and labelled joints over one orthographic view."""
+    canvas = rgb.copy()
+    d = ImageDraw.Draw(canvas)
+    w, h = canvas.size
+    header_h = 26
+    d.rectangle([0, 0, w, header_h], fill=(20, 22, 28))
+    d.text((8, 6), f"{title}  {subtitle}".strip(), fill=(255, 220, 120))
     for k in range(1, 10):
         x, y = k * w / 10, k * h / 10
-        d.line([(x, 0), (x, h)], fill=(90, 80, 40), width=1)
+        d.line([(x, header_h), (x, h)], fill=(90, 80, 40), width=1)
         d.line([(0, y), (w, y)], fill=(90, 80, 40), width=1)
-        d.text((x + 3, 3), f"{k / 10:.1f}", fill=(255, 220, 120))
-        d.text((3, y + 3), f"{k / 10:.1f}", fill=(255, 220, 120))
-    pos = {n: (j["u"] * w, j["v"] * h) for n, j in uv.items()}
+        if k % 2 == 0:
+            lbl = f"{(10 - k) / 10:.1f}" if flip_x else f"{k / 10:.1f}"
+            d.text((x + 3, header_h + 3), lbl, fill=(255, 220, 120))
+            d.text((3, y + 3), f"{k / 10:.1f}", fill=(255, 220, 120))
+    pos: dict[str, tuple[float, float]] = {}
+    for n, j in uv.items():
+        if x_key not in j or "v" not in j:
+            continue
+        ux = (1.0 - j[x_key]) if flip_x else j[x_key]
+        pos[n] = (ux * w, j["v"] * h)
     for a, b in SKELETON_LINES:
         if a in pos and b in pos:
             d.line([pos[a], pos[b]], fill=(60, 255, 120), width=3)
     for name, (x, y) in pos.items():
         d.ellipse([x - 5, y - 5, x + 5, y + 5], fill=(255, 60, 60), outline=(255, 255, 255))
         d.text((x + 7, y - 5), name, fill=(255, 255, 255))
+    return canvas
+
+
+def draw_skeleton(
+    raw_png: bytes,
+    uv: dict[str, dict[str, float]],
+    side_png: bytes | None = None,
+    back_png: bytes | None = None,
+) -> bytes:
+    """3-panel orthographic skeleton sheet: FRONT (u, v) | SIDE (uy, v) | BACK (1-u, v).
+    Uses real `side_map.png` and `back_map.png` when present; older rigs gracefully fall back."""
+    with PILImage.open(io.BytesIO(raw_png)) as im:
+        front_rgb = im.convert("RGB")
+    w, h = front_rgb.size
+    has_side_vals = any("uy" in j for j in uv.values())
+    front = _draw_panel(front_rgb, uv, title="FRONT", x_key="u", subtitle="(u: R->L, v: top->bottom)")
+    panels = [front]
+    if side_png is not None or has_side_vals:
+        if side_png is not None:
+            with PILImage.open(io.BytesIO(side_png)) as sim:
+                side_rgb = sim.convert("RGB").resize((w, h), PILImage.BILINEAR)
+            side_sub = "(uy: front->back, v)"
+        else:
+            side_rgb = PILImage.new("RGB", (w, h), (26, 28, 34))
+            side_sub = "(uy: front->back, grid only)"
+        panels.append(_draw_panel(side_rgb, uv, title="SIDE", x_key="uy", subtitle=side_sub))
+    if back_png is not None:
+        with PILImage.open(io.BytesIO(back_png)) as bim:
+            back_bg = bim.convert("RGB").resize((w, h), PILImage.BILINEAR)
+        back_sub = "(real back, u=0..1)"
+    else:
+        back_bg = front_rgb.transpose(PILImage.FLIP_LEFT_RIGHT)
+        back_sub = "(front ref. mirror, u=0..1)"
+    panels.append(_draw_panel(back_bg, uv, title="BACK", x_key="u", flip_x=True, subtitle=back_sub))
+
+    gap = 4
+    sheet = PILImage.new("RGB", (sum(p.width for p in panels) + gap * (len(panels) - 1), h), (16, 16, 20))
+    x = 0
+    for p in panels:
+        sheet.paste(p, (x, 0))
+        x += p.width + gap
     buf = io.BytesIO()
-    rgb.save(buf, "PNG")
+    sheet.save(buf, "PNG")
     return buf.getvalue()
 
 
@@ -140,6 +198,12 @@ def rig_findings(metrics: dict[str, Any]) -> list[dict[str, str]]:
     if (metrics.get("loose_pieces") or 0) > 12:
         add("info", f"{metrics['loose_pieces']} loose mesh pieces move rigidly with one bone each.",
             "Fine for armour or accessories; if a piece follows the wrong bone, give its box a regions follow.")
+    fc = metrics.get("foot_contact") or {}
+    if fc and not fc.get("ok", True):
+        add("medium",
+            f"Foot contact issue in Walk/Run/Idle: floor penetration {fc.get('floor_penetration_h')}H, "
+            f"slide {fc.get('foot_slide_h')}H (good <= 0.035H / 0.14H).",
+            "Check ankleL/R and toeL/R heights with inspect_rig and adjust them with guidance.")
     return out
 
 
@@ -164,7 +228,7 @@ def build_report(job: dict[str, Any]) -> dict[str, Any]:
         "id": job.get("id"), "title": job.get("title"), "rig_type": metrics.get("rig_type"),
         "detected": metrics.get("detected"), "guided_by_you": bool(metrics.get("guided")),
         "notes": metrics.get("notes"), "body_pose": metrics.get("body_pose"), "rig_quality": metrics.get("rig_quality"),
-        "bones": metrics.get("bones"),
+        "bones": metrics.get("bones"), "sockets": metrics.get("sockets") or [], "foot_contact": metrics.get("foot_contact"),
         "animations": [c.get("name") for c in metrics.get("clips") or []] or metrics.get("animations"),
         "joints": joints_uv(metrics), "guidance_in_use": params.get("guidance") or None,
         "findings": rig_findings(metrics),

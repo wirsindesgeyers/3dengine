@@ -1,4 +1,18 @@
-import type { ChatEntry, ChatReply, DownloadState, Job, Project, ProjectSettings, Settings, SetupStatus, UpdateInfo } from "./types";
+import type {
+  ChatEntry,
+  ChatReply,
+  DiffReport,
+  DownloadState,
+  ExportPackResult,
+  Job,
+  PackAuditReport,
+  Project,
+  ProjectSettings,
+  Settings,
+  SetupStatus,
+  UpdateInfo,
+  VerifyReport,
+} from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
@@ -51,6 +65,12 @@ export interface CreateJobOptions {
   texture_style?: string;
   paint?: string;
   engine?: string;
+  metallic_max?: number | null;
+  face_closeup?: boolean;
+  symmetry_x?: boolean;
+  style_from?: string | null;
+  style_strength?: number | null;
+  anim_intensity?: number | null;
 }
 
 export function createJob(
@@ -119,7 +139,34 @@ export interface StorageUsage {
 export const getStorage = () => request<StorageUsage>("/api/storage");
 export const cleanStorage = () => request<StorageUsage>("/api/storage/clean", { method: "POST" });
 
-export const exportUrl = (id: string, fmt: string) => `/api/jobs/${id}/export/${fmt}`;
+export const exportUrl = (id: string, fmt: string, clips?: string[]) => {
+  const base = `/api/jobs/${id}/export/${fmt}`;
+  const clean = (clips ?? []).map((c) => c.trim()).filter(Boolean);
+  return clean.length ? `${base}?clips=${encodeURIComponent(clean.join(","))}` : base;
+};
+
+export const iconUrl = (id: string, size = 256) => `/api/jobs/${id}/icon?size=${size}`;
+
+export const verifyJob = (jobId: string, target = "roblox") =>
+  request<VerifyReport>(`/api/jobs/${jobId}/verify?target=${encodeURIComponent(target)}`);
+
+export const diffModels = (a: string, b: string) =>
+  request<DiffReport>(`/api/diff?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`);
+
+export const auditProject = (projectId: string, target = "roblox") =>
+  request<PackAuditReport>(`/api/projects/${projectId}/audit?target=${encodeURIComponent(target)}`);
+
+export const exportPack = (
+  projectId: string,
+  body: { fmt: string; target?: string; with_icons?: boolean; icon_size?: number; clips?: string[]; out_dir?: string },
+) => request<ExportPackResult>(`/api/projects/${projectId}/export-pack`, json("POST", body));
+
+export function retargetAnimation(jobId: string, file: File, name = ""): Promise<{ clip: string; frames: number; model_url: string; bytes: number }> {
+  const form = new FormData();
+  form.append("file", file);
+  if (name.trim()) form.append("name", name.trim());
+  return request(`/api/jobs/${jobId}/retarget`, { method: "POST", body: form });
+}
 
 export function uploadThumb(id: string, blob: Blob): Promise<{ thumb_url: string }> {
   const form = new FormData();

@@ -16,8 +16,9 @@ from pathlib import Path
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 
-from . import chat as chatmod
-from . import rig_report, view_spec
+from . import asset_verify, chat as chatmod
+from . import model_diff, pack_audit, rig_report, view_spec
+from . import projects as projectsmod
 from . import settings as settingsmod
 from .config import IMAGE_EXTS, MAX_UPLOAD_MB, MESH_EXTS, WORKERS_DIR
 from .core import pixal3d
@@ -31,7 +32,7 @@ REPOSE_PROMPT = (
     "the exact same character as in the reference picture: identical face, hair, clothing, colors, materials, "
     "accessories, proportions and art style; change only the body pose"
 )
-RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent")
+RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent", "floating", "winged_humanoid", "arachnid")
 
 
 def live_rig_types() -> tuple[str, ...]:
@@ -221,6 +222,13 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             # fixes add up: the regions of earlier rigs stay, new ones go after them
             regions = chatmod.clean_regions((src.get("params") or {}).get("regions")) + chatmod.clean_regions(p.get("regions"))
             arm_lift = p.get("arm_lift") if p.get("arm_lift") in ("normal", "low") else (src.get("params") or {}).get("arm_lift")
+            anim_intensity = p.get("anim_intensity")
+            if anim_intensity is not None:
+                anim_intensity = float(anim_intensity)
+                if not (0.4 <= anim_intensity <= 1.8):
+                    raise HTTPException(422, "anim_intensity deve estar entre 0.4 e 1.8")
+            else:
+                anim_intensity = (src.get("params") or {}).get("anim_intensity")
             rig_types = live_rig_types()
             rig_type = p.get("rig_type") if p.get("rig_type") in rig_types else (src.get("params") or {}).get("rig_type", "auto")
             if p.get("rig_type") and p["rig_type"] not in rig_types:
@@ -237,6 +245,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             extra = {"animations": p.get("animations", True), "regions": regions[-12:] or None,
                      "arm_lift": arm_lift, "rig_type": rig_type, "ai_rig": ai_rig, "guidance": guidance or None,
                      "rigid_islands": p.get("rigid_islands", True) is not False}
+            if anim_intensity is not None:
+                extra["anim_intensity"] = anim_intensity
             label = "ajuste do esqueleto" if (p.get("regions") or p.get("arm_lift") or p.get("rig_type") or p.get("guidance")) and again else (
                 "novo esqueleto" if again else "esqueleto")
             return submit_derived(src, "rig_existing", label, extra, image=img, seed_from="unrigged" if again else "final")
@@ -465,6 +475,12 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         views: list[UploadFile] | None = File(None),
         view_labels: str | None = Form(None),
         turnaround: UploadFile | None = File(None),
+        metallic_max: float | None = Form(None),
+        face_closeup: bool | None = Form(None),
+        symmetry_x: bool | None = Form(None),
+        patch_box: str | None = Form(None),
+        style_from: str | None = Form(None),
+        style_strength: float | None = Form(None),
     ) -> dict:
         """guide=true: `file` (and up to 3 more `refs`) are reference pictures; the image AI draws
         a clean front view from them and `prompt`, and that picture becomes the 3D model.
@@ -564,9 +580,14 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             raise HTTPException(422, f"rig_type deve ser um de {', '.join(live_rig_types())}")
         if reference_strength is not None and not (0 <= reference_strength <= 1):
             raise HTTPException(422, "reference_strength deve estar entre 0 e 1")
+        if metallic_max is not None and not (0 <= metallic_max <= 1):
+            raise HTTPException(422, "metallic_max deve estar entre 0 e 1")
+        if style_strength is not None and not (0 <= style_strength <= 1):
+            raise HTTPException(422, "style_strength deve estar entre 0 e 1")
         if reference_colors not in (None, "", "original", "delit"):
             raise HTTPException(422, "reference_colors deve ser original ou delit")
         box = parse_box(focus_box)
+        p_box = parse_box(patch_box)
         if not has_file and not views_up and not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
             raise HTTPException(422, "para criar a partir de texto, configure um gerador de imagem (OpenAI ou Gemini) em Ajustes")
 
@@ -646,6 +667,30 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         }
         if tex_style:
             params["texture_style"] = tex_style
+        if metallic_max is not None:
+            params["metallic_max"] = float(metallic_max)
+        if face_closeup is not None:
+            params["face_closeup"] = bool(face_closeup)
+        if symmetry_x is not None:
+            params["symmetry_x"] = bool(symmetry_x)
+        if p_box:
+            params["patch_box"] = p_box
+        if style_from and style_from.strip():
+            anchor = h.store.get(style_from.strip())
+            if anchor is None or anchor.get("status") != "done":
+                raise HTTPException(422, "style_from precisa ser o ID de um modelo pronto")
+            anchor_map = ((anchor.get("result") or {}).get("maps") or {}).get("baseColor")
+            anchor_file = file_of(anchor_map) if anchor_map else None
+            if anchor_file is None:
+                raise HTTPException(422, "o modelo em style_from não tem textura albedo (baseColor)")
+            params["style_ref_albedo"] = str(anchor_file)
+            anchor_mr = ((anchor.get("result") or {}).get("maps") or {}).get("metallicRoughness")
+            anchor_mr_file = file_of(anchor_mr) if anchor_mr else None
+            if anchor_mr_file is not None:
+                params["style_ref_mr"] = str(anchor_mr_file)
+            params["style_from_job"] = anchor["id"]
+            if style_strength is not None:
+                params["style_strength"] = float(style_strength)
         if prompt:
             params.update(prompt=prompt[:2000], style=(style or "").strip()[:300] or None)
         turnaround_path: str | None = None
@@ -1153,25 +1198,388 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         src = get_done(job_id)
         metrics = (src.get("result") or {}).get("metrics") or {}
         body_map = file_of(rig_report.rig_view_url(src, "body_map"))
+        side_map = file_of(rig_report.rig_view_url(src, "side_map"))
+        back_map = file_of(rig_report.rig_view_url(src, "back_map"))
         if not metrics.get("joints") or body_map is None:
             raise HTTPException(409, "este modelo não tem esqueleto com mapa do corpo: faça o rig antes")
-        png = rig_report.draw_skeleton(body_map.read_bytes(), rig_report.joints_uv(metrics))
+        png = rig_report.draw_skeleton(
+            body_map.read_bytes(),
+            rig_report.joints_uv(metrics),
+            side_png=side_map.read_bytes() if side_map is not None else None,
+            back_png=back_map.read_bytes() if back_map is not None else None,
+        )
         return Response(png, media_type="image/png")
 
+    @app.get("/api/projects/{pid}/audit")
+    def audit_project(pid: str, target: str = "roblox") -> dict:
+        """Audit polygon budgets, estimated texture VRAM, PBR/retopo coverage, sockets, and foot contact across a project."""
+        if h.store.get_project(pid) is None:
+            raise HTTPException(404, "projeto não encontrado")
+        jobs = h.store.list(500, pid)
+        return pack_audit.audit_jobs(jobs, target=target)
+
+    @app.post("/api/projects/{pid}/batch", status_code=201)
+    def create_batch_jobs(pid: str, body: dict = Body(...)) -> dict:
+        """Queue a consistent batch of text-to-3D jobs inside a project sharing visual/style/budget settings."""
+        proj = h.store.get_project(pid)
+        if proj is None:
+            raise HTTPException(404, "projeto não encontrado")
+        raw_prompts = body.get("prompts") or []
+        prompts = [str(x).strip()[:2000] for x in raw_prompts if str(x).strip()]
+        if not prompts:
+            raise HTTPException(422, "envie ao menos um item em `prompts`")
+        if len(prompts) > 30:
+            raise HTTPException(422, "no máximo 30 itens por lote")
+        if not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
+            raise HTTPException(422, "para criar um lote por texto, configure um gerador de imagem (OpenAI ou Gemini) em Ajustes")
+        base = projectsmod.create_params(proj.get("settings") or {})
+        visual = body.get("visual")
+        if visual:
+            if visual not in projectsmod.LOOKS:
+                raise HTTPException(422, f"visual deve ser um de {', '.join(projectsmod.LOOKS)}")
+            lk = projectsmod.LOOKS[visual]
+            base.update(
+                texture=lk["texture_size"] > 0,
+                texture_size=lk["texture_size"] or 2048,
+                texture_style=lk["texture_style"] or None,
+                target_tris=lk["target_tris"],
+                flat=lk["flat"],
+                octree_resolution=lk["octree_resolution"],
+                paint=lk.get("paint") or "",
+                candidates=lk.get("candidates", 1),
+            )
+        pbr_ok = pbr_ready()
+        created: list[dict] = []
+        for idx, text in enumerate(prompts):
+            params = {
+                "octree_resolution": int(base.get("octree_resolution", 256)),
+                "target_tris": int(body.get("target_tris") if body.get("target_tris") is not None else base.get("target_tris", 10000)),
+                "seed": int(body.get("seed", 1234)) + idx,
+                "candidates": int(body.get("candidates") or base.get("candidates", 1)),
+                "silhouette_refine": True,
+                "height_m": body.get("height_m") if body.get("height_m") is not None else base.get("height_m"),
+                "flat": bool(base.get("flat", False)),
+                "texture": bool(base.get("texture", True)),
+                "texture_size": int(base.get("texture_size", 1024)),
+                "remove_bg": "auto",
+                "preset": str(body.get("kind") or base.get("preset") or "object"),
+                "prompt": text,
+                "style": str(body.get("style") if body.get("style") is not None else (base.get("style") or "")).strip()[:300] or None,
+                "engine": str(body.get("engine") or base.get("engine") or "auto"),
+                "batch": True,
+                "pack": h.pack_of(),
+            }
+            if body.get("metallic_max") is not None:
+                mm = float(body["metallic_max"])
+                if not (0.0 <= mm <= 1.0):
+                    raise HTTPException(422, "metallic_max deve estar entre 0 e 1")
+                params["metallic_max"] = mm
+            if body.get("rig") is not None:
+                rig_flag = bool(body["rig"])
+            else:
+                rig_flag = bool(base.get("rig", False))
+            use_pbr = bool(params["texture"]) and not base.get("paint") and pbr_ok
+            pipeline = styled(choose_pipeline(
+                None, False, "auto", texture=params["texture"], rig=rig_flag,
+                style=bool(base.get("texture_style")), paint=str(base.get("paint") or ""),
+                engine="hunyuan", pbr=use_pbr,
+            ))
+            jid = new_job_id()
+            jdir = q.job_dir(jid)
+            jdir.mkdir(parents=True, exist_ok=True)
+            title = text[:60]
+            job = q.submit(
+                pipeline, params=params, job_id=jid, title=title, project_id=pid,
+                priority=PRIORITY_BATCH,
+            )
+            created.append({"id": job["id"], "title": job["title"], "pipeline": pipeline, "status": job["status"]})
+        return {"project_id": pid, "count": len(created), "jobs": created}
+
+    @app.get("/api/jobs/{job_id}/icon")
+    def model_icon(job_id: str, size: int = 256, yaw: float = 35.0, elev: float = 18.0) -> FileResponse:
+        """Render a clean transparent RGBA inventory icon for a finished 3D model (cached)."""
+        src = get_done(job_id)
+        model = file_of((src.get("result") or {}).get("model_url"))
+        if model is None:
+            raise HTTPException(410, "o modelo não está mais no disco")
+        sz = max(64, min(1024, int(size)))
+        key = f"icon_{sz}_{int(round(yaw))}_{int(round(elev))}"
+        icon_dir = q.job_dir(job_id) / "export" / "icons"
+        icon_png = icon_dir / f"{key}.png"
+        script = WORKERS_DIR / "render_blender" / "view.py"
+        with _export_lock:
+            if not icon_png.is_file() or icon_png.stat().st_mtime < max(script.stat().st_mtime, model.stat().st_mtime):
+                blender = settingsmod.find_blender(settingsmod.load(h.storage_dir).get("blender_path") or None)
+                if not blender:
+                    raise HTTPException(503, "gerar ícone transparente precisa do Blender")
+                from _sdk.blender import run_blender
+
+                icon_dir.mkdir(parents=True, exist_ok=True)
+                spec_path = icon_dir / f"{key}.json"
+                spec_path.write_text(
+                    json.dumps({
+                        "tile": sz,
+                        "transparent": True,
+                        "views": [{"yaw": float(yaw), "elev": float(elev), "zoom": 1.0, "shading": "textured"}],
+                    }),
+                    encoding="utf-8",
+                )
+                prefix = icon_dir / key
+                r = run_blender(blender, script, model, prefix, spec_path, timeout=180)
+                tile_png = icon_dir / f"{key}.0.png"
+                if "VIEW_OK" not in (r.stdout or "") or not tile_png.is_file():
+                    raise HTTPException(500, "o Blender não conseguiu renderizar o ícone")
+                shutil.move(str(tile_png), str(icon_png))
+        return FileResponse(icon_png, filename=f"{slug(src.get('title') or job_id)}_icon.png", media_type="image/png")
+
+    @app.post("/api/jobs/{job_id}/retarget")
+    async def retarget_animation(
+        job_id: str,
+        file: UploadFile = File(...),
+        name: str = Form(""),
+    ) -> dict:
+        """Retarget an uploaded BVH or Mixamo FBX animation onto a finished rigged model, writing a new GLB."""
+        src = get_done(job_id)
+        model = file_of((src.get("result") or {}).get("model_url"))
+        if model is None:
+            raise HTTPException(410, "o modelo não está mais no disco")
+        if not ((src.get("result") or {}).get("metrics") or {}).get("joints"):
+            raise HTTPException(409, "este modelo não tem esqueleto: faça o rig antes")
+        ext = Path(file.filename or "").suffix.lower()
+        if ext not in (".bvh", ".fbx"):
+            raise HTTPException(415, "envie um arquivo .bvh ou .fbx (Mixamo)")
+        clip_name = slug(name or Path(file.filename or "anim").stem) or "custom_anim"
+        rdir = q.job_dir(job_id) / "retarget"
+        rdir.mkdir(parents=True, exist_ok=True)
+        in_path = rdir / f"src_{clip_name}{ext}"
+        out_glb = rdir / f"{clip_name}.glb"
+        data = await file.read()
+        if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+            raise HTTPException(413, f"arquivo maior que {MAX_UPLOAD_MB} MB")
+        in_path.write_bytes(data)
+        blender = settingsmod.find_blender(settingsmod.load(h.storage_dir).get("blender_path") or None)
+        if not blender:
+            raise HTTPException(503, "retargeting precisa do Blender (instale ou informe o caminho em Ajustes)")
+        script = WORKERS_DIR / "rig_blender" / "retarget.py"
+        from _sdk.blender import run_blender
+
+        with _export_lock:
+            r = run_blender(blender, script, model, in_path, out_glb, clip_name, timeout=240)
+        line = next((ln for ln in (r.stdout or "").splitlines() if ln.startswith("RETARGET_OK ")), None)
+        if not line or not out_glb.is_file():
+            err = next((ln for ln in reversed((r.stdout or "").splitlines()) if "RETARGET_ERR" in ln or "Error" in ln), "")
+            raise HTTPException(422 if "RETARGET_ERR" in err else 500, err[:300] or "falha no retargeting")
+        info = json.loads(line[len("RETARGET_OK ") :])
+        return {
+            **info,
+            "job_id": job_id,
+            "model_url": f"/files/{job_id}/retarget/{clip_name}.glb",
+            "bytes": out_glb.stat().st_size,
+        }
+
+    @app.get("/api/diff")
+    def diff_models_route(a: str, b: str) -> dict:
+        """Quantitative BEFORE vs AFTER comparison between two finished models."""
+        ja = get_done(a)
+        jb = get_done(b)
+        return model_diff.diff_jobs(ja, jb)
+
+    @app.get("/api/jobs/{job_id}/verify")
+    def verify_job_route(job_id: str, target: str = "roblox") -> dict:
+        """One-call deterministic QA across shape/scale, PBR/ORM, topology, rig/feet, and sockets."""
+        src = get_done(job_id)
+        proj = h.store.get_project(src.get("project_id")) if src.get("project_id") else None
+        rules = ((proj or {}).get("settings") or {}).get("rules") or []
+        return asset_verify.verify_job(src, target=target, project_rules=rules)
+
+    @app.post("/api/jobs/{job_id}/compose-animation")
+    def compose_animation_route(job_id: str, body: dict = Body(...)) -> dict:
+        """Compile an agent-authored keyframe choreography recipe onto a rigged model and render a preview strip."""
+        src = get_done(job_id)
+        model = file_of((src.get("result") or {}).get("model_url"))
+        if model is None:
+            raise HTTPException(410, "o modelo não está mais no disco")
+        if not ((src.get("result") or {}).get("metrics") or {}).get("joints"):
+            raise HTTPException(409, "este modelo não tem esqueleto: faça o rig antes")
+        kfs = body.get("keyframes")
+        if not isinstance(kfs, list) or not kfs:
+            raise HTTPException(422, "envie uma lista não vazia em `keyframes`")
+        clip_name = slug(str(body.get("name") or "custom_clip")) or "custom_clip"
+        cdir = q.job_dir(job_id) / "composed"
+        cdir.mkdir(parents=True, exist_ok=True)
+        recipe_path = cdir / f"{clip_name}.recipe.json"
+        out_glb = cdir / f"{clip_name}.glb"
+        recipe = {
+            "name": str(body.get("name") or clip_name),
+            "loop": bool(body.get("loop", False)),
+            "fps": int(body.get("fps") or 30),
+            "keyframes": kfs,
+        }
+        recipe_path.write_text(json.dumps(recipe, ensure_ascii=False, indent=2), encoding="utf-8")
+        blender = settingsmod.find_blender(settingsmod.load(h.storage_dir).get("blender_path") or None)
+        if not blender:
+            raise HTTPException(503, "compor animação precisa do Blender (instale ou informe o caminho em Ajustes)")
+        script = WORKERS_DIR / "rig_blender" / "compose.py"
+        from _sdk.blender import run_blender
+
+        with _export_lock:
+            r = run_blender(blender, script, model, recipe_path, out_glb, timeout=240)
+        line = next((ln for ln in (r.stdout or "").splitlines() if ln.startswith("COMPOSE_OK ")), None)
+        if not line or not out_glb.is_file():
+            err = next((ln for ln in reversed((r.stdout or "").splitlines()) if "COMPOSE_ERR" in ln or "Error" in ln), "")
+            raise HTTPException(422 if "COMPOSE_ERR" in err else 500, err[:300] or "falha ao compor animação")
+        info = json.loads(line[len("COMPOSE_OK ") :])
+        strip_url: str | None = None
+        # Render a 6-frame preview strip directly from the newly composed GLB
+        try:
+            view_script = WORKERS_DIR / "render_blender" / "view.py"
+            frames_total = max(2, int(info.get("frames") or 2))
+            f0 = int(sorted(kfs, key=lambda x: int(x["frame"]))[0]["frame"])
+            f_idxs = [f0 + round(i * (frames_total - 1) / 5) for i in range(6)]
+            spec_path = cdir / f"{clip_name}.view.json"
+            spec_path.write_text(
+                json.dumps({
+                    "tile": 256,
+                    "views": [
+                        {"clip": info["clip"], "frame": fi, "yaw": float(body.get("yaw", 35.0)), "elev": 10.0, "shading": "textured"}
+                        for fi in f_idxs
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            prefix = cdir / f"{clip_name}_frame"
+            with _export_lock:
+                rv = run_blender(blender, view_script, out_glb, prefix, spec_path, timeout=180)
+            if "VIEW_OK" in (rv.stdout or ""):
+                from PIL import Image as PILImage
+
+                tiles = [PILImage.open(cdir / f"{clip_name}_frame.{i}.png").convert("RGB") for i in range(6)
+                         if (cdir / f"{clip_name}_frame.{i}.png").is_file()]
+                if tiles:
+                    strip = PILImage.new("RGB", (sum(t.width for t in tiles), max(t.height for t in tiles)))
+                    x = 0
+                    for t in tiles:
+                        strip.paste(t, (x, 0))
+                        x += t.width
+                    strip_path = cdir / f"{clip_name}_strip.png"
+                    strip.save(strip_path, "PNG")
+                    strip_url = f"/files/{job_id}/composed/{clip_name}_strip.png"
+        except Exception:  # noqa: BLE001 — optional preview strip
+            strip_url = None
+        return {
+            **info,
+            "job_id": job_id,
+            "model_url": f"/files/{job_id}/composed/{clip_name}.glb",
+            "strip_url": strip_url,
+            "bytes": out_glb.stat().st_size,
+        }
+
+    @app.post("/api/projects/{pid}/export-pack")
+    def export_pack_route(pid: str, body: dict = Body(...)) -> dict:
+        """Export every finished model of a project into one ready-to-import folder with `manifest.json` and optional RGBA icons."""
+        proj = h.store.get_project(pid)
+        if proj is None:
+            raise HTTPException(404, "projeto não encontrado")
+        fmt = str(body.get("fmt") or (proj.get("settings") or {}).get("export") or "glb")
+        if fmt not in EXPORT_FORMATS:
+            raise HTTPException(422, f"formato deve ser um de {', '.join(EXPORT_FORMATS)}")
+        target = str(body.get("target") or (proj.get("settings") or {}).get("target") or "roblox")
+        with_icons = bool(body.get("with_icons", True))
+        clips_list = [str(c).strip() for c in (body.get("clips") or []) if str(c).strip()]
+        clips_csv = ",".join(dict.fromkeys(clips_list))
+        jobs = [j for j in h.store.list(500, pid) if j.get("status") == "done"]
+        if not jobs:
+            raise HTTPException(422, "este projeto não tem modelos prontos para exportar")
+
+        out_dir_raw = str(body.get("out_dir") or "").strip()
+        dest = Path(out_dir_raw).expanduser().resolve() if out_dir_raw else (h.storage_dir / "packs" / f"{slug(proj['name'])}_{fmt}")
+        dest.mkdir(parents=True, exist_ok=True)
+        icons_dir = dest / "icons"
+        if with_icons:
+            icons_dir.mkdir(parents=True, exist_ok=True)
+
+        ext, _ = EXPORT_FORMATS[fmt]
+        entries: list[dict] = []
+        used_names: set[str] = set()
+        for j in jobs:
+            model = file_of((j.get("result") or {}).get("model_url"))
+            if model is None:
+                continue
+            base = slug(j.get("title") or j["id"]) or j["id"]
+            name = base
+            k = 2
+            while name in used_names:
+                name = f"{base}_{k}"
+                k += 1
+            used_names.add(name)
+            asset_file = dest / f"{name}{ext}"
+            if fmt == "glb" and not clips_csv:
+                shutil.copy2(model, asset_file)
+            else:
+                res_f = export(j["id"], fmt, clips=clips_csv)
+                shutil.copy2(res_f.path, asset_file)
+            icon_rel = None
+            if with_icons:
+                try:
+                    ic = model_icon(j["id"], size=int(body.get("icon_size") or 256))
+                    ic_dest = icons_dir / f"{name}.png"
+                    shutil.copy2(ic.path, ic_dest)
+                    icon_rel = f"icons/{name}.png"
+                except HTTPException:
+                    icon_rel = None
+            m = (j.get("result") or {}).get("metrics") or {}
+            clips_meta = [
+                {"name": c.get("name"), "loop": c.get("loop"), "duration_s": round(float(c.get("frames") or 0) / 30.0, 2)}
+                for c in (m.get("clips") or [])
+                if not clips_list or c.get("name") in clips_list
+            ]
+            entries.append({
+                "id": j["id"],
+                "title": j.get("title") or name,
+                "file": asset_file.name,
+                "bytes": asset_file.stat().st_size,
+                "icon": icon_rel,
+                "tris": m.get("tris"),
+                "quad_pct": m.get("quad_pct"),
+                "dimensions_m": m.get("dimensions_m"),
+                "rig_type": m.get("rig_type"),
+                "sockets": m.get("sockets") or [],
+                "clips": clips_meta,
+                "ao_mean": m.get("ao_mean"),
+                "metallic_mean": m.get("metallic_mean"),
+            })
+
+        audit = pack_audit.audit_jobs(jobs, target=target)
+        manifest = {
+            "project_id": pid,
+            "project_name": proj["name"],
+            "format": fmt,
+            "target": target,
+            "rules": (proj.get("settings") or {}).get("rules") or [],
+            "audit_summary": {k: audit[k] for k in ("score", "grade", "total_tris", "estimated_tex_vram_mb", "pbr_ready_pct")},
+            "assets": entries,
+        }
+        manifest_path = dest / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"path": str(dest), "manifest": str(manifest_path), "asset_count": len(entries), "audit": manifest["audit_summary"]}
+
     @app.get("/api/jobs/{job_id}/export/{fmt}")
-    def export(job_id: str, fmt: str) -> FileResponse:
+    def export(job_id: str, fmt: str, clips: str = "") -> FileResponse:
         src = get_done(job_id)
         if fmt not in EXPORT_FORMATS:
             raise HTTPException(422, f"formato deve ser um de {', '.join(EXPORT_FORMATS)}")
         model = file_of((src.get("result") or {}).get("model_url"))
         if model is None:
             raise HTTPException(410, "o modelo não está mais no disco")
+        clip_list = [c.strip() for c in (clips or "").split(",") if c.strip()]
+        clips_csv = ",".join(dict.fromkeys(clip_list))
         ext, zipped = EXPORT_FORMATS[fmt]
         name = slug(src.get("title") or job_id) + ({"roblox": "_roblox", "godot": "_godot", "fbx_lod": "_lods", "unreal": "_unreal"}.get(fmt, "")) + ext
-        if fmt == "glb":
+        if fmt == "glb" and not clips_csv:
             return FileResponse(model, filename=name, media_type="model/gltf-binary")
-        out_dir = q.job_dir(job_id) / "export" / fmt
-        final = q.job_dir(job_id) / "export" / f"model_{fmt}{ext}"
+        cache_key = f"{fmt}_{slug(clips_csv)[:48]}" if clips_csv else fmt
+        out_dir = q.job_dir(job_id) / "export" / cache_key
+        final = q.job_dir(job_id) / "export" / f"model_{cache_key}{ext}"
         script = WORKERS_DIR / "export_blender" / "export.py"
         with _export_lock:
             # a cached file made by an older export script is rebuilt (fixes reach old models too)
@@ -1182,7 +1590,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 from _sdk.blender import run_blender
 
                 shutil.rmtree(out_dir, ignore_errors=True)
-                extra = (roblox_height(src.get("params") or {}),) if fmt == "roblox" else ()
+                height_arg = roblox_height(src.get("params") or {}) if fmt == "roblox" else ""
+                extra = (height_arg, clips_csv) if clips_csv else ((height_arg,) if fmt == "roblox" else ())
                 r = run_blender(blender, script, model, out_dir, fmt, *extra, timeout=300)
                 if "EXPORT_OK" not in (r.stdout or ""):
                     err = next((ln for ln in reversed((r.stdout or "").splitlines()) if "Error" in ln), "")

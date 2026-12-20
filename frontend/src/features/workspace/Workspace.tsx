@@ -1,10 +1,11 @@
 import UpdateButton from "../update/UpdateButton";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { TARGET_LABEL } from "../../lib/presets";
 import { useStore } from "../../lib/store";
 import type { Project } from "../../lib/types";
 import { IconChevron, IconKey, IconLogo, IconPanelLeft, IconSettings } from "../../ui/icons";
 import ChatPanel from "../chat/ChatPanel";
+import PackModal from "../projects/PackModal";
 import Rail from "../rail/Rail";
 import StatusMenu from "../status/StatusMenu";
 import Viewport from "../viewport/Viewport";
@@ -17,6 +18,7 @@ export default function Workspace({ project }: { project: Project }) {
   const setProjectDialog = useStore((s) => s.setProjectDialog);
   const hasAnyAI = useStore((s) => Boolean(s.settings?.status.llm || s.settings?.status.image || s.settings?.status.vision));
   const settingsLoaded = useStore((s) => Boolean(s.settings));
+  const [packOpen, setPackOpen] = useState(false);
 
   // [ folds the list of models (not while typing)
   useEffect(() => {
@@ -47,6 +49,9 @@ export default function Workspace({ project }: { project: Project }) {
           </button>
         </nav>
         <div className="spacer" />
+        <button className="btn sm ghost" onClick={() => setPackOpen(true)} title="Auditoria de performance, regras e exportar pacote completo">
+          Pacote
+        </button>
         <UpdateButton />
         <StatusMenu />
         {settingsLoaded && !hasAnyAI && (
@@ -72,6 +77,7 @@ export default function Workspace({ project }: { project: Project }) {
       <section className="ws-chat" aria-label="Conversa">
         <ChatPanel project={project} />
       </section>
+      {packOpen && <PackModal project={project} onClose={() => setPackOpen(false)} />}
     </div>
   );
 }

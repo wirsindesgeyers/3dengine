@@ -20,10 +20,13 @@ Ferramentas: `rig_model`, `inspect_rig`, `view_model` (MCP) ou `3de rig`, `3de r
 
 | Tipo | Quando | Animações |
 |---|---|---|
-| `humanoid` | duas pernas, dois braços, cabeça | `Idle Walk Run Jump Land Fall Crouch Sit Attack Kick Hit Wave Cheer Point Dance Nod HeadShake LookAround RangeOfMotion` |
+| `humanoid` | duas pernas, dois braços, cabeça | `Idle Walk Run StrafeLeft StrafeRight Carry Swim Jump Land Fall Die Crouch Sit Attack Kick Hit Block Interact Wave Cheer Point Dance Nod HeadShake LookAround RangeOfMotion` |
 | `bird` | ave, galinha, duas patas e asas | `Idle Walk Run Jump Fall Crouch Attack Fly LookAround Cheer` |
 | `quadruped` | quatro patas | `Idle Walk Run Jump Fall Crouch Attack LookAround` |
 | `serpent` | sem patas: cobra, minhoca, enguia | `Idle Sidewinding Concertina Attack Hit Fall LookAround` |
+| `floating` | fantasma, drone, orbe, lanterna flutuante (explícito) | `Idle Hover Sway Attack Hit Fall LookAround` |
+| `winged_humanoid` | anjo, gárgula, demônio, herói alado (explícito) | Todos do `humanoid` + `Fly` |
+| `arachnid` | aranha, escorpião, robô de 8 patas (explícito) | `Idle Walk Run Attack Hit Fall LookAround` |
 
 Humanoide usa ossos **R15** (Roblox): `Root, LowerTorso, UpperTorso, Head, Left/Right + UpperArm/LowerArm/Hand, UpperLeg/LowerLeg/Foot`. Os outros arquétipos devolvem a lista real em `bones`.
 
@@ -38,7 +41,7 @@ Juntas do humanoide em `guidance`: `hips, waist, neck, head_top, shoulderL/R, el
 ## 4. O ciclo de correção
 
 1. `rig_model(job_id)` (ou `create_model(rig=True)`). Leia `rig_findings`, `rig_quality` (`stretch_max`, `torn_pct`, `bleed_pct`, `ok`), `body_pose` e `warnings`.
-2. `inspect_rig(job_id)`: **olhe** o esqueleto desenhado.
+2. `inspect_rig(job_id)`: **olhe** a folha ortográfica 3 vistas **reais** (`FRONT (u, v) | SIDE (uy, v) | BACK (1-u, v)`), para checar frente, profundidade e costas de uma vez só.
 3. `view_model(job_id, preset="clip", clip="Cheer", frames=6)` e `Walk` (detalhes em [3dengine-workbench](../3dengine-workbench/SKILL.md)). Use `shading="clay"` e `preset="weights", bone="LeftUpperArm"` para achar puxões.
 4. Corrija do mais leve ao mais pesado:
 
@@ -53,7 +56,20 @@ Juntas do humanoide em `guidance`: `hips, waist, neck, head_top, shoulderL/R, el
 
 5. Compare de novo com a **mesma câmera** (`inspect_rig` + `view_model`) e conte honestamente o que melhorou e o que restou.
 
-## 5. O que o rig já faz sozinho
+## 5. Exemplo prático de `guidance` multivista (grátis)
+
+Depois de olhar a folha 3 vistas de `inspect_rig(job_id)`:
+- Se o cotovelo esquerdo aparece fora do braço na vista **`FRONT`** (`u=0.78, v=0.39`) e adiantado demais na vista **`SIDE`** (`uy=0.22` quando o braço real está em `uy=0.50`):
+```json
+{
+  "joints": {
+    "elbowL": { "u": 0.78, "v": 0.39, "uy": 0.50 }
+  }
+}
+```
+Envie apenas as juntas a mover em `rig_model(job_id, guidance=...)`. Depois rode `inspect_rig(job_id)` de novo e compare os 3 painéis.
+
+## 6. O que o rig já faz sozinho
 
 Pesos por calor de voxel + separação de braços, peças soltas rígidas, mistura do ombro e suavização de costuras. Em modelos T/A-pose, as animações partem de pose neutra (braços para baixo). A auto-tentativa mantém seu `guidance`.
 

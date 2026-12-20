@@ -48,7 +48,7 @@ def clean_settings(raw: dict, base: dict | None = None) -> dict:
     if target not in TARGETS:
         raise HTTPException(422, f"destino deve ser um de {', '.join(TARGETS)}")
     out = {"target": target, **TARGETS[target], "style": "", "height_m": None, "ai_back": False, "faithful": True,
-           "silhouette_refine": True, "texture_style": "", "paint": "", "engine": "auto"}
+           "silhouette_refine": True, "texture_style": "", "paint": "", "engine": "auto", "rules": []}
     out.update({k: v for k, v in (base or {}).items() if k in out})
     out["target"] = target
     if "look" in raw:  # first, so a weight given with it still wins
@@ -97,6 +97,13 @@ def clean_settings(raw: dict, base: dict | None = None) -> dict:
             if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 8:
                 raise HTTPException(422, "candidatas de forma deve estar entre 1 e 8")
             out["candidates"] = v
+        elif k == "rules":
+            if v is None:
+                out["rules"] = []
+            elif isinstance(v, list):
+                out["rules"] = [str(r).strip()[:160] for r in v if str(r).strip()][:20]
+            else:
+                raise HTTPException(422, "rules deve ser uma lista de textos")
         elif k in ("rig", "flat", "ai_back", "faithful", "silhouette_refine"):
             out[k] = bool(v)
     out["export"] = EXPORT_OF_TARGET[target]

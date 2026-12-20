@@ -18,13 +18,15 @@ class AnimBuilder:
     Y = (0, 1, 0)
     Z = (0, 0, 1)
 
-    def __init__(self, rig, H: float, low_lift: bool = False, neutral_dirs: dict | None = None) -> None:
+    def __init__(self, rig, H: float, low_lift: bool = False, neutral_dirs: dict | None = None,
+                 intensity: float = 1.0) -> None:
         import bpy
 
         self.rig = rig
         self.scene = bpy.context.scene
         self.H = H
         self.low = low_lift
+        self.intensity = max(0.4, min(1.8, float(intensity)))
         self.scene.render.fps = 30
         bpy.context.view_layer.objects.active = rig
         bpy.ops.object.mode_set(mode="POSE")
@@ -78,7 +80,7 @@ class AnimBuilder:
     def world_rot(self, name: str, axis, deg: float):
         from mathutils import Quaternion, Vector
 
-        return self._local(name, Quaternion(Vector(axis), math.radians(deg)))
+        return self._local(name, Quaternion(Vector(axis), math.radians(deg * self.intensity)))
 
     def toward(self, name: str, target_dir):
         """Local rotation that points the bone along `target_dir` (absolute: the neutral pose does not matter)."""
@@ -95,7 +97,7 @@ class AnimBuilder:
 
         q = Quaternion()
         for axis, deg in rots:
-            q = Quaternion(Vector(axis), math.radians(deg)) @ q
+            q = Quaternion(Vector(axis), math.radians(deg * self.intensity)) @ q
         return self._local(name, q)
 
     def key(self, name: str, frame: int, q) -> None:

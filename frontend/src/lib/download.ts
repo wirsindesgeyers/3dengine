@@ -4,13 +4,14 @@ import type { Job } from "./types";
 
 /** Downloads a model in a format. GLB is a plain link; the rest are converted by Blender on demand
  *  (a few seconds), so they are fetched first and errors become a toast instead of a broken page. */
-export async function downloadExport(job: Pick<Job, "id" | "title">, fmt: string): Promise<void> {
-  if (fmt === "glb") {
-    window.location.href = exportUrl(job.id, fmt);
+export async function downloadExport(job: Pick<Job, "id" | "title">, fmt: string, clips?: string[]): Promise<void> {
+  const url = exportUrl(job.id, fmt, clips);
+  if (fmt === "glb" && (!clips || clips.length === 0)) {
+    window.location.href = url;
     return;
   }
   try {
-    const res = await fetch(exportUrl(job.id, fmt));
+    const res = await fetch(url);
     if (!res.ok) {
       const body = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(body.detail ?? res.statusText);

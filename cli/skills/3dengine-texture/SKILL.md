@@ -37,7 +37,7 @@ Em GPUs de 8 GB VRAM, o teto automático é `AUTO_MAX_TOKENS_8GB = 11_500`, redu
 2. **Separe forma de cor:** rode `view_model(job_id, shading="clay", preset="turntable8")`. Se o defeito aparece na argila, é forma → [3dengine-workbench](../3dengine-workbench/SKILL.md).
 3. **Verifique o ORM/PBR em `pbr`:**
    - `ao_mean`: normal entre ~`0.85` e `0.95` (sombreamento sutil nas cavidades).
-   - `metallic_mean`: **ponto de atenção!** Criaturas orgânicas escuras/úmidas podem sair com `metallic_mean` alto (~`0.7–0.8`), deixando brilho plástico/metálico demais. Se acontecer, relate ao usuário (ajuste o fator metálico na engine de destino ou gere com outra semente).
+   - `metallic_mean`: **ponto de atenção!** Criaturas orgânicas escuras/úmidas podem sair com `metallic_mean` alto (~`0.7–0.8`), deixando brilho plástico/metálico demais. Use `metallic_max=0.2`–`0.3` na criação (ex.: `create_model(..., metallic_max=0.25)` ou `3de create ... --metallic-max 0.25`) — não afeta armaduras/robôs quando omitido.
    - `vram_peak_mb` e `total_s`: confirmam execução dentro dos 8 GB sem lentidão de spillover.
 4. **Sem `turnaround` e as costas perderam um detalhe específico:** ofereça `turnaround` (grátis se o usuário tiver a folha) ou `retexture_model(ai_back=True)` (**paga**, pergunte antes).
 

@@ -37,6 +37,7 @@ export default function ProjectDialog() {
   const [name, setName] = useState("");
   const [draft, setDraft] = useState<Draft>(blank());
   const [height, setHeight] = useState("");
+  const [rulesText, setRulesText] = useState("");
   const [saving, setSaving] = useState(false);
   const [armed, setArmed] = useState(false);
 
@@ -48,12 +49,14 @@ export default function ProjectDialog() {
     if (state.mode === "edit" && project) {
       const { export: _e, ...rest } = project.settings;
       setName(project.name);
-      setDraft({ ...rest, texture_style: rest.texture_style ?? "", paint: rest.paint ?? "", candidates: rest.candidates ?? 1, silhouette_refine: rest.silhouette_refine ?? true, engine: rest.engine ?? "auto" });
+      setDraft({ ...rest, texture_style: rest.texture_style ?? "", paint: rest.paint ?? "", candidates: rest.candidates ?? 1, silhouette_refine: rest.silhouette_refine ?? true, engine: rest.engine ?? "auto", rules: rest.rules ?? [] });
       setHeight(rest.height_m ? String(rest.height_m) : "");
+      setRulesText((rest.rules ?? []).join("\n"));
     } else {
       setName("");
       setDraft(blank());
       setHeight("");
+      setRulesText("");
     }
     // only when the dialog opens, not on every project event while it is open
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -74,7 +77,8 @@ export default function ProjectDialog() {
     const n = name.trim();
     if (!n) return showToast("Dê um nome ao projeto.");
     const h = parseFloat(height.replace(",", "."));
-    const settings = { ...draft, height_m: Number.isFinite(h) && h > 0 ? h : null };
+    const rules = rulesText.split("\n").map((r) => r.trim().slice(0, 160)).filter(Boolean).slice(0, 20);
+    const settings = { ...draft, height_m: Number.isFinite(h) && h > 0 ? h : null, rules };
     setSaving(true);
     try {
       if (editing && project) {
@@ -150,6 +154,14 @@ export default function ProjectDialog() {
               placeholder="ex.: PSX, texturas granuladas, cores frias, proporções realistas"
               value={draft.style} onChange={(e) => set({ style: e.target.value })} />
             <div className="hint">Vale para o que a IA desenhar a partir de texto. Modelos feitos de uma imagem sua mantêm o visual dela.</div>
+          </div>
+
+          <div className="field">
+            <label className="label" htmlFor="pd-rules">Regras do projeto <span className="opt">opcional · 1 por linha (máx. 20)</span></label>
+            <textarea id="pd-rules" className="input" rows={3}
+              placeholder={"ex.: manter metálico <= 0.25 em orgânicos\nexportar Idle,Walk,Run,Die"}
+              value={rulesText} onChange={(e) => setRulesText(e.target.value)} />
+            <div className="hint">Lembradas pelo agente no QA (verify_asset) e incluídas no manifest.json do pacote.</div>
           </div>
 
           {editing && (

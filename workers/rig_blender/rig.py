@@ -13,6 +13,7 @@ Prints one line `RIG_RESULT {json}` with the chosen rig_type, joints, clips, and
 """
 
 import json
+import math
 import os
 import sys
 
@@ -51,11 +52,108 @@ PARAMS = json.loads(open(argv[2], encoding="utf-8").read()) if len(argv) > 2 els
 
 CLIP_GROUP = {
     "Idle": "move", "Walk": "move", "Run": "move", "Fly": "move", "Jump": "move", "Crouch": "move",
+    "StrafeLeft": "move", "StrafeRight": "move", "Carry": "move", "Swim": "move",
     "Sidewinding": "move", "Concertina": "move",
-    "Attack": "action", "Kick": "action", "Hit": "action", "Fall": "action", "Land": "action", "Sit": "move",
+    "Attack": "action", "Kick": "action", "Hit": "action", "Fall": "action", "Die": "action",
+    "Land": "action", "Block": "action", "Interact": "action", "Sit": "move",
     "RangeOfMotion": "test",
 }
-ONE_SHOT = {"Fall", "Jump", "Land", "Attack", "Kick", "Hit"}  # the rest loop
+ONE_SHOT = {"Fall", "Die", "Jump", "Land", "Attack", "Kick", "Hit", "Interact"}  # the rest loop
+
+
+def add_sockets(rig, rig_type: str, H: float) -> list[dict]:
+    """Attach standard game-engine socket Empties directly to skeleton bones so weapons, hats and
+    backpacks snap cleanly in Roblox/Godot/Unity/Unreal."""
+    import bpy
+
+    specs = (
+        [
+            ("HandR_Grip", "RightHand", (0.0, 0.0, 0.0)),
+            ("HandL_Grip", "LeftHand", (0.0, 0.0, 0.0)),
+            ("Head_Hat", "Head", (0.0, 0.06 * H, 0.0)),
+            ("Back_Mount", "UpperTorso", (0.0, 0.0, 0.09 * H)),
+        ]
+        if rig_type in ("humanoid", "winged_humanoid")
+        else [
+            ("Head_Hat", "Head", (0.0, 0.04 * H, 0.0)),
+            ("Back_Mount", "Chest", (0.0, 0.0, 0.08 * H)),
+        ]
+    )
+    created: list[dict] = []
+    for sname, bname, offset in specs:
+        if bname not in rig.data.bones or sname in bpy.data.objects:
+            continue
+        emp = bpy.data.objects.new(sname, None)
+        emp.empty_display_type = "ARROWS"
+        emp.empty_display_size = max(0.03, 0.04 * H)
+        bpy.context.collection.objects.link(emp)
+        emp.parent = rig
+        emp.parent_type = "BONE"
+        emp.parent_bone = bname
+        emp.location = offset
+        created.append({"name": sname, "bone": bname})
+    return created
+
+
+def measure_foot_contact(rig, actions: list[str], floor_z: float, H: float) -> dict | None:
+    """Measure floor penetration and horizontal foot sliding across Walk/Run/Idle cycles."""
+    import bpy
+
+    bones = [b for b in ("LeftFoot", "RightFoot") if b in rig.pose.bones]
+    target_clips = [c for c in ("Idle", "Walk", "Run") if c in actions and c in bpy.data.actions]
+    if not bones or not target_clips or H <= 1e-6:
+        return None
+    scene = bpy.context.scene
+    deps = bpy.context.evaluated_depsgraph_get()
+    worst_pen = 0.0
+    worst_slide = 0.0
+    by_clip: dict[str, dict] = {}
+    prev_action = rig.animation_data.action if rig.animation_data else None
+    try:
+        for cname in target_clips:
+            act = bpy.data.actions[cname]
+            rig.animation_data.action = act
+            f0, f1 = int(act.frame_range[0]), int(act.frame_range[1])
+            step = max(1, (f1 - f0) // 16)
+            samples = {b: [] for b in bones}
+            for f in range(f0, f1 + 1, step):
+                scene.frame_set(f)
+                deps.update()
+                erig = rig.evaluated_get(deps)
+                mw = erig.matrix_world
+                for b in bones:
+                    pos = mw @ erig.pose.bones[b].head
+                    samples[b].append((float(pos.x), float(pos.y), float(pos.z)))
+            clip_pen = 0.0
+            clip_slide = 0.0
+            for b in bones:
+                pts = samples[b]
+                if not pts:
+                    continue
+                min_z = min(p[2] for p in pts)
+                clip_pen = max(clip_pen, max(0.0, floor_z - min_z) / H)
+                ground_band = min_z + 0.03 * H
+                prev_p = None
+                for p in pts:
+                    if p[2] <= ground_band:
+                        if prev_p is not None:
+                            clip_slide = max(clip_slide, math.hypot(p[0] - prev_p[0], p[1] - prev_p[1]) / H)
+                        prev_p = p
+                    else:
+                        prev_p = None
+            worst_pen = max(worst_pen, clip_pen)
+            worst_slide = max(worst_slide, clip_slide)
+            by_clip[cname] = {"floor_penetration_h": round(clip_pen, 4), "foot_slide_h": round(clip_slide, 4)}
+    finally:
+        if rig.animation_data:
+            rig.animation_data.action = prev_action
+        scene.frame_set(1)
+    return {
+        "floor_penetration_h": round(worst_pen, 4),
+        "foot_slide_h": round(worst_slide, 4),
+        "ok": worst_pen <= 0.035 and worst_slide <= 0.14,
+        "clips": by_clip,
+    }
 
 
 def log(msg: str) -> None:
@@ -261,6 +359,12 @@ def _run_attempt(params: dict, cached_vision: dict | None, *, use_cached_vision:
             if cam:
                 frame_camera(cam, ctx, ctx.MAP["x0"], ctx.MAP["x1"], ctx.MAP["z0"], ctx.MAP["z1"])
                 render_png(params["body_map_png"], 768)
+                if params.get("side_map_png"):
+                    frame_camera(cam, ctx, ctx.SMAP["y0"], ctx.SMAP["y1"], ctx.SMAP["z0"], ctx.SMAP["z1"], yaw_deg=90.0)
+                    render_png(params["side_map_png"], 768)
+                if params.get("back_map_png"):
+                    frame_camera(cam, ctx, ctx.MAP["x0"], ctx.MAP["x1"], ctx.MAP["z0"], ctx.MAP["z1"], yaw_deg=180.0)
+                    render_png(params["back_map_png"], 768)
         except Exception as e:
             log(f"body map failed: {e}")
 
@@ -275,7 +379,12 @@ def _run_attempt(params: dict, cached_vision: dict | None, *, use_cached_vision:
         neutral = neutral_fn(ctx, rig_info) if neutral_fn else {}
         if neutral:
             log(f"pose: {rig_info['pose']['arms']} ({rig_info['pose']['arm_angle_deg']}); clips start from the arms hanging")
-        anim = AnimBuilder(rig, ctx.H, low_lift=(params.get("arm_lift") == "low"), neutral_dirs=neutral)
+        anim = AnimBuilder(
+            rig, ctx.H,
+            low_lift=(params.get("arm_lift") == "low"),
+            neutral_dirs=neutral,
+            intensity=float(params.get("anim_intensity", 1.0)),
+        )
         actions, pose_frames = arch.clips(ctx, rig_info, anim)
         AnimBuilder.finish_actions(actions)
 
@@ -329,6 +438,22 @@ def _run_attempt(params: dict, cached_vision: dict | None, *, use_cached_vision:
         rig.animation_data.action = None
         bpy.ops.object.mode_set(mode="OBJECT")
 
+    # ------------------------------------------------------------------ sockets & foot-contact QA
+    sockets: list[dict] = []
+    foot_contact = None
+    try:
+        sockets = add_sockets(rig, rig_type, ctx.H)
+    except Exception as e:
+        log(f"sockets failed: {e}")
+    if actions and rig_type == "humanoid":
+        try:
+            foot_contact = measure_foot_contact(rig, actions, float(ctx.zmin), ctx.H)
+            if foot_contact:
+                log(f"foot contact: pen={foot_contact['floor_penetration_h']:.3f}H "
+                    f"slide={foot_contact['foot_slide_h']:.3f}H ok={foot_contact['ok']}")
+        except Exception as e:
+            log(f"foot contact check failed: {e}")
+
     # ------------------------------------------------------------------ export
     for o in list(bpy.context.scene.objects):
         if o.type == "CAMERA":
@@ -349,6 +474,7 @@ def _run_attempt(params: dict, cached_vision: dict | None, *, use_cached_vision:
         "rig_type": rig_type,
         "vision_rig": bool(rig_info.get("vision_used")),
         "bones": len(arm_data.bones),
+        "sockets": sockets,
         "detected": detected,
         "notes": notes,
         "heat_weights": heat_ok,
@@ -368,6 +494,7 @@ def _run_attempt(params: dict, cached_vision: dict | None, *, use_cached_vision:
         "arm_lift": params.get("arm_lift") or "normal",
         **({"body_pose": rig_info["pose"]} if rig_info.get("pose") else {}),
         **({"rig_quality": rig_quality} if rig_quality is not None else {}),
+        **({"foot_contact": foot_contact} if foot_contact is not None else {}),
     }
     return res, vision_data
 
@@ -381,7 +508,7 @@ def main() -> None:
             retry_params, retry_vision, reason = plan
             log(f"auto-retry triggered ({reason}): stretch={q1.get('stretch_max')}x, "
                 f"torn={q1.get('torn_pct')}%, bleed={q1.get('bleed_pct')}%")
-            watched = [OUT] + [p for p in (PARAMS.get("body_map_png"), PARAMS.get("poses_png")) if p]
+            watched = [OUT] + [p for p in (PARAMS.get("body_map_png"), PARAMS.get("side_map_png"), PARAMS.get("back_map_png"), PARAMS.get("poses_png")) if p]
             backups = {}
             for p in watched:
                 if os.path.exists(p):

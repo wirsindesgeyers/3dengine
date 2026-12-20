@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 log_py = logging.getLogger(__name__)
 
-VALID_RIG_TYPES = ("humanoid", "bird", "quadruped", "serpent")
+VALID_RIG_TYPES = ("humanoid", "bird", "quadruped", "serpent", "floating", "winged_humanoid", "arachnid")
 
 # Compact 3x5 bitmap glyphs (rows top->bottom, 3 bits per row) for crisp numpy axis labels.
 _FONT_3X5: dict[str, tuple[int, ...]] = {

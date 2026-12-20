@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { retargetAnimation } from "../../lib/api";
 import { GROUPS, clipLabel, isOldClipSet, type ClipInfo } from "../../lib/clips";
 import { useStore } from "../../lib/store";
 import { Scrubber } from "../../ui/Controls";
@@ -6,12 +7,12 @@ import { IconBone, IconChevron, IconPause, IconPlay, IconRepeat, IconStepBack, I
 import { useDismiss } from "../../ui/useDismiss";
 import { FPS, playhead, useAnim } from "./anim";
 
-const SPEEDS = [0.25, 0.5, 1] as const;
+const SPEEDS = [0.25, 0.5, 1, 1.5, 2] as const;
 const fmtSpeed = (s: number) => `${String(s).replace(".", ",")}×`;
 
 /** Animation player at the bottom of the viewport: pick a clip from a grouped list, then
  *  play/pause, scrub, step frame by frame, slow it down, loop it, show the bones. */
-export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
+export default function AnimBar({ clips, jobId }: { clips: ClipInfo[]; jobId?: string }) {
   const clip = useStore((s) => s.clip);
   const setClip = useStore((s) => s.setClip);
   const showSkeleton = useStore((s) => s.showSkeleton);
@@ -39,10 +40,14 @@ export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
     const t = Math.min(playhead.duration, Math.max(0, Math.round(playhead.time * FPS + frames) / FPS));
     playhead.seek?.(t);
   };
+  const restart = () => {
+    playhead.seek?.(0);
+    setPlaying(true);
+  };
 
-  // Space plays/pauses, arrows step a frame, Esc closes the list (not while typing)
-  const keys = useRef({ togglePlay, step, clip, listOpen });
-  keys.current = { togglePlay, step, clip, listOpen };
+  // Space plays/pauses, arrows step a frame, R restarts, L toggles loop, Esc closes the list
+  const keys = useRef({ togglePlay, step, restart, setLoop, loop, clip, listOpen });
+  keys.current = { togglePlay, step, restart, setLoop, loop, clip, listOpen };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input:not([type=range]), textarea, select, [contenteditable]")) return;
@@ -55,6 +60,12 @@ export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
       } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
         e.preventDefault();
         k.step(e.key === "ArrowLeft" ? -1 : 1);
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault();
+        k.restart();
+      } else if (e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        k.setLoop(!k.loop);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -63,7 +74,7 @@ export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
 
   return (
     <div className={`anim${clip ? " active" : ""}`} ref={ref}>
-      {listOpen && <ClipList clips={clips} current={clip} onPick={pick} />}
+      {listOpen && <ClipList clips={clips} current={clip} onPick={pick} jobId={jobId} />}
       <div className="anim-bar glass" role="group" aria-label="Animações">
         {clip ? (
           <>
@@ -76,6 +87,9 @@ export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
             </button>
             <Timeline />
             <div className="anim-step">
+              <button className="icon-btn sm" onClick={restart} aria-label="Voltar ao início" title="Reiniciar  R">
+                <span style={{ fontSize: 11, fontWeight: 600 }}>0</span>
+              </button>
               <button className="icon-btn sm" onClick={() => step(-1)} aria-label="Quadro anterior" title="Quadro anterior  ←">
                 <IconStepBack size={13} />
               </button>
@@ -120,7 +134,28 @@ export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
   );
 }
 
-function ClipList({ clips, current, onPick }: { clips: ClipInfo[]; current: string | null; onPick: (n: string) => void }) {
+function ClipList({ clips, current, onPick, jobId }: { clips: ClipInfo[]; current: string | null; onPick: (n: string) => void; jobId?: string }) {
+  const showToast = useStore((s) => s.showToast);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+
+  const onFile = async (f: File | undefined) => {
+    if (!f || !jobId) return;
+    setImporting(true);
+    try {
+      const res = await retargetAnimation(jobId, f);
+      const a = document.createElement("a");
+      a.href = res.model_url;
+      a.download = `${res.clip}.glb`;
+      a.click();
+      showToast(`Animação "${res.clip}" retargetada (${res.frames} frames)!`, "ok");
+    } catch (e) {
+      showToast((e as Error).message);
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <div className="menu anim-list" role="dialog" aria-label="Escolher animação">
       {GROUPS.map((g) => {
@@ -143,6 +178,16 @@ function ClipList({ clips, current, onPick }: { clips: ClipInfo[]; current: stri
       })}
       {isOldClipSet(clips) && (
         <p className="anim-old">Esqueleto antigo, com só {clips.length} animações. Peça <b>“refaz o esqueleto”</b> na conversa para ganhar as novas (cabeça, gestos, teste de articulações).</p>
+      )}
+      {jobId && (
+        <div className="anim-import-row">
+          <button type="button" className="chip-btn" disabled={importing} onClick={() => fileRef.current?.click()}
+            title="Importar e retargetar animação .bvh ou Mixamo .fbx para o esqueleto R15">
+            {importing ? "Retargetando…" : "Importar .bvh / Mixamo .fbx"}
+          </button>
+          <input ref={fileRef} type="file" hidden accept=".bvh,.fbx"
+            onChange={(e) => { onFile(e.target.files?.[0]); e.target.value = ""; }} />
+        </div>
       )}
     </div>
   );
@@ -169,7 +214,8 @@ function Timeline() {
         el.style.setProperty("--p", String(pct));
         el.setAttribute("aria-valuemax", String(playhead.duration));
         el.setAttribute("aria-valuenow", String(playhead.time));
-        const text = `${frame} / ${total}`;
+        const sec = playhead.time.toFixed(1).replace(".", ",");
+        const text = `${frame}/${total} · ${sec}s`;
         if (text !== last && label.current) label.current.textContent = last = text;
       }
       raf = requestAnimationFrame(tick);

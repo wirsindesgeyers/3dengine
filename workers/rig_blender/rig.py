@@ -73,7 +73,7 @@ def add_sockets(rig, rig_type: str, H: float) -> list[dict]:
             ("Head_Hat", "Head", (0.0, 0.06 * H, 0.0)),
             ("Back_Mount", "UpperTorso", (0.0, 0.0, 0.09 * H)),
         ]
-        if rig_type == "humanoid"
+        if rig_type in ("humanoid", "winged_humanoid")
         else [
             ("Head_Hat", "Head", (0.0, 0.04 * H, 0.0)),
             ("Back_Mount", "Chest", (0.0, 0.0, 0.08 * H)),

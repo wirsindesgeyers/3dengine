@@ -16,6 +16,8 @@ const RIG_TYPE_LABEL: Record<string, string> = {
   quadruped: "4 patas",
   serpent: "Sem patas",
   floating: "Flutuante",
+  winged_humanoid: "Alado",
+  arachnid: "Aracnídeo",
 };
 
 /** Export button: the project's destination first, every other format in the menu. */

@@ -62,7 +62,7 @@ KindName = Literal["character", "creature", "object", "lowpoly", "roblox", "prin
 DetailName = Literal["normal", "medio", "alto"]
 TextureStyleName = Literal["none", "psx", "pixel", "lowres"]
 RemoveBgMode = Literal["auto", "always", "never"]
-RigTypeName = Literal["auto", "humanoid", "bird", "quadruped", "serpent", "floating"]
+RigTypeName = Literal["auto", "humanoid", "bird", "quadruped", "serpent", "floating", "winged_humanoid", "arachnid"]
 _BOOT_CODE = code_fingerprint()  # what this MCP process loaded: a later `git pull` makes it differ
 EngineName = Literal["auto", "hunyuan", "pixal3d"]
 PoseName = Literal["auto", "tpose", "apose", "keep"]
@@ -1213,6 +1213,9 @@ def create_mcp_server(
         no_texture: Annotated[bool, Field(description="Generate untextured shape geometry only.")] = False,
         texture_size: Annotated[Literal[1024, 2048] | None, Field(description="Override texture resolution (1024 or 2048).")] = None,
         metallic_max: Annotated[float | None, Field(ge=0.0, le=1.0, description="Optional cap on PBR metallic channel (0..1, e.g. 0.25 for dark/wet organic creatures that look overly metallic).")] = None,
+        face_closeup: Annotated[bool | None, Field(description="Reinforce front photo projection on the upper head/face region for sharper eyes on characters/creatures.")] = None,
+        symmetry_x: Annotated[bool | None, Field(description="Blend soft left/right X-axis texture symmetry over the PBR result.")] = None,
+        patch_box: Annotated[list[float] | None, Field(min_length=4, max_length=4, description="Optional normalized [x0, y0, x1, y1] (0..1) region to reproject selectively instead of the whole front view.")] = None,
         remove_bg: Annotated[RemoveBgMode | None, Field(description="Background removal mode: auto | always | never (for cutouts).")] = None,
         seed: Annotated[int | None, Field(ge=0, description="Deterministic random seed for shape/texture generation.")] = None,
         candidates: Annotated[int | None, Field(ge=1, le=8, description="Best-of-N 3D shape seeds to generate and rank by consensus, silhouette IoU, and defect checks (1-8; default 3 in `geometrico`, 1 otherwise).")] = None,
@@ -1378,6 +1381,12 @@ def create_mcp_server(
             fields["texture_size"] = texture_size
         if metallic_max is not None:
             fields["metallic_max"] = metallic_max
+        if face_closeup is not None:
+            fields["face_closeup"] = face_closeup
+        if symmetry_x is not None:
+            fields["symmetry_x"] = symmetry_x
+        if patch_box is not None:
+            fields["patch_box"] = ",".join(str(x) for x in patch_box)
         if texture_style is not None:
             fields["texture_style"] = None if texture_style == "none" else texture_style
         if remove_bg is not None:
@@ -1680,6 +1689,7 @@ def create_mcp_server(
         regions: Annotated[list[dict[str, Any]] | None, Field(description="Optional skinning fixes from the body_map_grid: [{'box': [x0,y0,x1,y1], 'follow': 'not_arms'|'torso'|'not_legs'|'Head'|'UpperTorso'|'Chest'|'Pelvis'|...}].")] = None,
         guidance: Annotated[dict[str, Any] | None, Field(description="YOUR reading of where the skeleton belongs, free (no vision AI call; replaces `ai_rig`). Take the joints from `inspect_rig` and correct the wrong ones: {'rig_type'?: 'humanoid'|..., 'joints': {'shoulderL': {'u': 0.62, 'v': 0.31, 'uy'?: 0.5}, ...}, 'wing_boxes'?: {'L': {'u': [a,b], 'v': [a,b], 'uy'?: [a,b]}}, 'extra_regions'?: [{'box': [x0,y0,x1,y1], 'follow': 'Head'}]}. u: 0..1 left-right on the body map (0 = the model's right, 1 = its left), v: 0 top .. 1 bottom, uy: 0 front .. 1 back (omit to keep the depth). Only the joints you send move; the rest stay as measured. Kept for later rigs of this model; pass {} to drop it.")] = None,
         arm_lift: Annotated[Literal["normal", "low"] | None, Field(description="Use 'low' when shoulder accessories/hair stick to arms.")] = None,
+        anim_intensity: Annotated[float | None, Field(ge=0.4, le=1.8, description="Optional animation motion multiplier (0.4 subtle/heavy .. 1.0 default .. 1.8 energetic).")] = None,
         rigid_islands: Annotated[bool, Field(description="Keep disconnected mesh islands moving rigidly as whole pieces.")] = True,
         animations: Annotated[bool, Field(description="Include test/game animations (Idle, Walk, Run, Jump, Crouch, Attack, etc.).")] = True,
         wait: Annotated[bool, Field(description="Wait for completion and return updated renders + gridded body map + poses.")] = True,
@@ -1702,6 +1712,8 @@ def create_mcp_server(
             body["guidance"] = guidance
         if arm_lift is not None:
             body["arm_lift"] = arm_lift
+        if anim_intensity is not None:
+            body["anim_intensity"] = anim_intensity
         job = await backend.json_req("POST", f"/api/jobs/{job_id}/actions/rig", json_body=body)
         return await _finish_job_response(backend, job, wait=wait, wait_timeout_s=wait_timeout_s, ctx=ctx)
 

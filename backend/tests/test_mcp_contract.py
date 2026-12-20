@@ -144,6 +144,9 @@ CREATE_JOB_PARAM_TO_MCP: dict[str, str] = {
     "texture_style": "texture_style",
     "paint": "visual",
     "metallic_max": "metallic_max",
+    "face_closeup": "face_closeup",
+    "symmetry_x": "symmetry_x",
+    "patch_box": "patch_box",
 }
 
 EXCLUDED_CREATE_JOB_PARAMS: dict[str, str] = {

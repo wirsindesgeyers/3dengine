@@ -171,6 +171,12 @@ def _tex_pbr(p: dict, prev: Path, hist: dict) -> dict:
         out["extra_views"] = p["extra_views"]
     if p.get("metallic_max") is not None:
         out["metallic_max"] = float(p["metallic_max"])
+    if p.get("face_closeup") is not None:
+        out["face_closeup"] = bool(p["face_closeup"])
+    if p.get("symmetry_x") is not None:
+        out["symmetry_x"] = bool(p["symmetry_x"])
+    if p.get("patch_box") is not None:
+        out["patch_box"] = p["patch_box"]
     return out
 
 
@@ -200,6 +206,12 @@ def _tex_pbr_finish(p: dict, prev: Path, hist: dict) -> dict:
         out["extra_views"] = p["extra_views"]
     if p.get("metallic_max") is not None:
         out["metallic_max"] = float(p["metallic_max"])
+    if p.get("face_closeup") is not None:
+        out["face_closeup"] = bool(p["face_closeup"])
+    if p.get("symmetry_x") is not None:
+        out["symmetry_x"] = bool(p["symmetry_x"])
+    if p.get("patch_box") is not None:
+        out["patch_box"] = p["patch_box"]
     return out
 
 
@@ -256,6 +268,7 @@ def _rig(p: dict, prev: Path, hist: dict) -> dict:
     return {"input": str(prev), "animations": bool(p.get("animations", True)),
             "regions": p.get("regions") or [], "rigid_islands": p.get("rigid_islands", True),
             "arm_lift": p.get("arm_lift") or "normal",
+            "anim_intensity": float(p.get("anim_intensity", 1.0)),
             "rig_type": p.get("rig_type") or "auto",
             "ai_rig": bool(p.get("ai_rig", True)),
             "ref_images": ref_images[:2],

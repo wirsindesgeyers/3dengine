@@ -19,7 +19,7 @@ def test_archetype_modules_share_the_uniform_interface():
     import ast
     from app.jobs_api import RIG_TYPES
 
-    expected = {"humanoid", "bird", "quadruped", "serpent", "floating"}
+    expected = {"humanoid", "bird", "quadruped", "serpent", "floating", "winged_humanoid", "arachnid"}
     assert set(RIG_TYPES) - {"auto"} == expected
 
     required_hooks = ("detect", "joints", "bones", "weights", "clips", "torso_bone", "pose_camera_setup")
@@ -45,7 +45,7 @@ def test_archetype_registry_imports_cleanly():
     pytest.importorskip("numpy")
     import archetypes
 
-    expected = {"humanoid", "bird", "quadruped", "serpent", "floating"}
+    expected = {"humanoid", "bird", "quadruped", "serpent", "floating", "winged_humanoid", "arachnid"}
     assert set(archetypes.ARCHETYPES) == expected
     for name, arch in archetypes.ARCHETYPES.items():
         assert arch.NAME == name

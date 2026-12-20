@@ -62,7 +62,7 @@ FORMATS = ("glb", "gltf", "obj", "fbx", "stl", "ply", "usdz", "roblox", "godot",
 TARGETS = ("roblox", "godot", "unity", "unreal", "print3d", "free")
 TEX_STYLES = ("none", "psx", "pixel", "lowres")
 KINDS = ("character", "creature", "object", "lowpoly", "roblox", "print3d")
-RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent", "floating")
+RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent", "floating", "winged_humanoid", "arachnid")
 MAX_FETCH_MB = 25
 ENGINES = ("auto", "hunyuan", "pixal3d")
 POSES = ("auto", "tpose", "apose", "keep")
@@ -705,6 +705,12 @@ def cmd_create(args) -> int:
         fields["silhouette_refine"] = args.silhouette_refine
     if args.metallic_max is not None:
         fields["metallic_max"] = args.metallic_max
+    if args.face_closeup is not None:
+        fields["face_closeup"] = args.face_closeup
+    if args.symmetry_x is not None:
+        fields["symmetry_x"] = args.symmetry_x
+    if args.patch_box:
+        fields["patch_box"] = args.patch_box
     if getattr(args, "pose", None):
         fields["pose"] = args.pose
         if args.pose in ("tpose", "apose") and direct:
@@ -932,6 +938,8 @@ def cmd_rig(args) -> int:
         body["rig_type"] = args.rig_type
     if args.arm_lift:
         body["arm_lift"] = args.arm_lift
+    if getattr(args, "anim_intensity", None) is not None:
+        body["anim_intensity"] = args.anim_intensity
     if args.guidance is not None:
         raw = args.guidance.strip()
         try:
@@ -1234,6 +1242,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rig-type", choices=RIG_TYPES, help="tipo de esqueleto: auto, humanoid, bird (ave/galinha), quadruped, serpent (cobra/minhoca, sem patas)")
     p.add_argument("--candidates", type=int, help="candidatas de forma best-of-N (1..8; padrão 3 no geometrico, 1 nos outros)")
     p.add_argument("--metallic-max", type=float, help="teto opcional para o canal metálico PBR (0..1, ex.: 0.25 para criaturas orgânicas escuras/úmidas)")
+    p.add_argument("--patch-box", help="reprojeção localizada x0,y0,x1,y1 (0..1) na foto frontal")
+    tristate(p, "face-closeup", "reforça projeção frontal no rosto/cabeça (personagens/criaturas)")
+    tristate(p, "symmetry-x", "aplica simetria suave esquerda/direita na textura PBR")
     tristate(p, "ai-rig", "camada de IA de visão no rigging (padrão: ligada quando configurada)")
     tristate(p, "ai-back", "costas desenhadas pela IA de imagem (paga)")
     tristate(p, "sheet-paint", "folha única como textura no modo geometrico (padrão: ligada)")
@@ -1323,6 +1334,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job")
     p.add_argument("--rig-type", choices=RIG_TYPES, help="auto (detecta), humanoid, bird (ave/galinha), quadruped, serpent (cobra/minhoca, sem patas)")
     p.add_argument("--arm-lift", choices=("normal", "low"))
+    p.add_argument("--anim-intensity", type=float, help="energia das animações (0.4 sutil .. 1.0 padrão .. 1.8 enérgico)")
     p.add_argument("--region", action="append", help="x0,y0,x1,y1:follow (ex.: 0.1,0.2,0.4,0.6:not_arms)")
     p.add_argument("--no-rigid-islands", action="store_true")
     p.add_argument("--no-animations", action="store_true")

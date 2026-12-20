@@ -25,7 +25,8 @@ def detect(ctx) -> dict | None:
 def joints(ctx, detected_info: dict | None = None) -> dict:
     from mathutils import Vector
 
-    H, zmin, cx, cy = ctx.H, ctx.zmin, ctx.cx, ctx.cy
+    H, zmin, cx = ctx.H, ctx.zmin, ctx.cx
+    cy = 0.5 * (ctx.ymin + ctx.ymax)
     return {
         "rig_type": NAME,
         "detected": True,
@@ -55,7 +56,7 @@ def torso_bone(ctx, rig_info: dict, z: float, y: float | None = None) -> str:
 def weights(wctx, prepare: bool = False):
     if prepare:
         return None
-    ok, missing = voxel_heat_weights(wctx)
+    ok = voxel_heat_weights(wctx)
     if not ok:
         # Clean vertical gradient fallback guarantees smooth ghost/drone deformation without tears.
         z = wctx.V[:, 2]
@@ -77,8 +78,7 @@ def weights(wctx, prepare: bool = False):
             w[empty, idx["Core"]] = 1.0
         wctx.W[:] = w
         wctx.write_weights(np.arange(wctx.nv), w)
-        return True, 0
-    return ok, missing
+    return None
 
 
 def clips(ctx, rig_info: dict, anim) -> tuple[list[str], list[tuple[str, int]]]:

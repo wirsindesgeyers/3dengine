@@ -25,6 +25,8 @@ Ferramentas: `rig_model`, `inspect_rig`, `view_model` (MCP) ou `3de rig`, `3de r
 | `quadruped` | quatro patas | `Idle Walk Run Jump Fall Crouch Attack LookAround` |
 | `serpent` | sem patas: cobra, minhoca, enguia | `Idle Sidewinding Concertina Attack Hit Fall LookAround` |
 | `floating` | fantasma, drone, orbe, lanterna flutuante (explícito) | `Idle Hover Sway Attack Hit Fall LookAround` |
+| `winged_humanoid` | anjo, gárgula, demônio, herói alado (explícito) | Todos do `humanoid` + `Fly` |
+| `arachnid` | aranha, escorpião, robô de 8 patas (explícito) | `Idle Walk Run Attack Hit Fall LookAround` |
 
 Humanoide usa ossos **R15** (Roblox): `Root, LowerTorso, UpperTorso, Head, Left/Right + UpperArm/LowerArm/Hand, UpperLeg/LowerLeg/Foot`. Os outros arquétipos devolvem a lista real em `bones`.
 

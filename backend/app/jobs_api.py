@@ -32,7 +32,7 @@ REPOSE_PROMPT = (
     "the exact same character as in the reference picture: identical face, hair, clothing, colors, materials, "
     "accessories, proportions and art style; change only the body pose"
 )
-RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent", "floating")
+RIG_TYPES = ("auto", "humanoid", "bird", "quadruped", "serpent", "floating", "winged_humanoid", "arachnid")
 
 
 def live_rig_types() -> tuple[str, ...]:
@@ -222,6 +222,13 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             # fixes add up: the regions of earlier rigs stay, new ones go after them
             regions = chatmod.clean_regions((src.get("params") or {}).get("regions")) + chatmod.clean_regions(p.get("regions"))
             arm_lift = p.get("arm_lift") if p.get("arm_lift") in ("normal", "low") else (src.get("params") or {}).get("arm_lift")
+            anim_intensity = p.get("anim_intensity")
+            if anim_intensity is not None:
+                anim_intensity = float(anim_intensity)
+                if not (0.4 <= anim_intensity <= 1.8):
+                    raise HTTPException(422, "anim_intensity deve estar entre 0.4 e 1.8")
+            else:
+                anim_intensity = (src.get("params") or {}).get("anim_intensity")
             rig_types = live_rig_types()
             rig_type = p.get("rig_type") if p.get("rig_type") in rig_types else (src.get("params") or {}).get("rig_type", "auto")
             if p.get("rig_type") and p["rig_type"] not in rig_types:
@@ -238,6 +245,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             extra = {"animations": p.get("animations", True), "regions": regions[-12:] or None,
                      "arm_lift": arm_lift, "rig_type": rig_type, "ai_rig": ai_rig, "guidance": guidance or None,
                      "rigid_islands": p.get("rigid_islands", True) is not False}
+            if anim_intensity is not None:
+                extra["anim_intensity"] = anim_intensity
             label = "ajuste do esqueleto" if (p.get("regions") or p.get("arm_lift") or p.get("rig_type") or p.get("guidance")) and again else (
                 "novo esqueleto" if again else "esqueleto")
             return submit_derived(src, "rig_existing", label, extra, image=img, seed_from="unrigged" if again else "final")
@@ -467,6 +476,9 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         view_labels: str | None = Form(None),
         turnaround: UploadFile | None = File(None),
         metallic_max: float | None = Form(None),
+        face_closeup: bool | None = Form(None),
+        symmetry_x: bool | None = Form(None),
+        patch_box: str | None = Form(None),
     ) -> dict:
         """guide=true: `file` (and up to 3 more `refs`) are reference pictures; the image AI draws
         a clean front view from them and `prompt`, and that picture becomes the 3D model.
@@ -571,6 +583,7 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         if reference_colors not in (None, "", "original", "delit"):
             raise HTTPException(422, "reference_colors deve ser original ou delit")
         box = parse_box(focus_box)
+        p_box = parse_box(patch_box)
         if not has_file and not views_up and not settingsmod.ai.image_config(settingsmod.load(h.storage_dir)):
             raise HTTPException(422, "para criar a partir de texto, configure um gerador de imagem (OpenAI ou Gemini) em Ajustes")
 
@@ -652,6 +665,12 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             params["texture_style"] = tex_style
         if metallic_max is not None:
             params["metallic_max"] = float(metallic_max)
+        if face_closeup is not None:
+            params["face_closeup"] = bool(face_closeup)
+        if symmetry_x is not None:
+            params["symmetry_x"] = bool(symmetry_x)
+        if p_box:
+            params["patch_box"] = p_box
         if prompt:
             params.update(prompt=prompt[:2000], style=(style or "").strip()[:300] or None)
         turnaround_path: str | None = None

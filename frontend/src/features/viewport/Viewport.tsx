@@ -633,6 +633,8 @@ function ActionDock({ job }: { job: Job }) {
               { value: "quadruped", label: "4 patas" },
               { value: "serpent", label: "Sem patas (cobra)" },
               { value: "floating", label: "Flutuante" },
+              { value: "winged_humanoid", label: "Alado" },
+              { value: "arachnid", label: "Aracnídeo" },
             ]}
             onChange={(v) => setRigType(v)}
           />

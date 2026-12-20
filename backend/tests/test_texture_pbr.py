@@ -165,3 +165,18 @@ def test_draw_skeleton_renders_three_panel_sheet():
     out_no_side = rig_report.draw_skeleton(front, uv, side_png=None)
     with Image.open(io.BytesIO(out_no_side)) as im:
         assert im.width == 200 * 3 + 8 and im.height == 200
+
+
+def test_rig_findings_reports_foot_contact_issues():
+    from app import rig_report
+
+    metrics = {
+        "rig_type": "humanoid",
+        "detected": True,
+        "height": 1.0,
+        "foot_contact": {"floor_penetration_h": 0.06, "foot_slide_h": 0.19, "ok": False},
+    }
+    found = rig_report.rig_findings(metrics)
+    assert any("Foot contact issue" in f["what"] for f in found)
+    metrics["foot_contact"]["ok"] = True
+    assert not any("Foot contact issue" in f["what"] for f in rig_report.rig_findings(metrics))

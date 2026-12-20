@@ -1169,19 +1169,22 @@ def register(app: FastAPI, h) -> None:  # h: Harness
         return Response(png, media_type="image/png")
 
     @app.get("/api/jobs/{job_id}/export/{fmt}")
-    def export(job_id: str, fmt: str) -> FileResponse:
+    def export(job_id: str, fmt: str, clips: str = "") -> FileResponse:
         src = get_done(job_id)
         if fmt not in EXPORT_FORMATS:
             raise HTTPException(422, f"formato deve ser um de {', '.join(EXPORT_FORMATS)}")
         model = file_of((src.get("result") or {}).get("model_url"))
         if model is None:
             raise HTTPException(410, "o modelo não está mais no disco")
+        clip_list = [c.strip() for c in (clips or "").split(",") if c.strip()]
+        clips_csv = ",".join(dict.fromkeys(clip_list))
         ext, zipped = EXPORT_FORMATS[fmt]
         name = slug(src.get("title") or job_id) + ({"roblox": "_roblox", "godot": "_godot", "fbx_lod": "_lods", "unreal": "_unreal"}.get(fmt, "")) + ext
-        if fmt == "glb":
+        if fmt == "glb" and not clips_csv:
             return FileResponse(model, filename=name, media_type="model/gltf-binary")
-        out_dir = q.job_dir(job_id) / "export" / fmt
-        final = q.job_dir(job_id) / "export" / f"model_{fmt}{ext}"
+        cache_key = f"{fmt}_{slug(clips_csv)[:48]}" if clips_csv else fmt
+        out_dir = q.job_dir(job_id) / "export" / cache_key
+        final = q.job_dir(job_id) / "export" / f"model_{cache_key}{ext}"
         script = WORKERS_DIR / "export_blender" / "export.py"
         with _export_lock:
             # a cached file made by an older export script is rebuilt (fixes reach old models too)
@@ -1192,7 +1195,8 @@ def register(app: FastAPI, h) -> None:  # h: Harness
                 from _sdk.blender import run_blender
 
                 shutil.rmtree(out_dir, ignore_errors=True)
-                extra = (roblox_height(src.get("params") or {}),) if fmt == "roblox" else ()
+                height_arg = roblox_height(src.get("params") or {}) if fmt == "roblox" else ""
+                extra = (height_arg, clips_csv) if clips_csv else ((height_arg,) if fmt == "roblox" else ())
                 r = run_blender(blender, script, model, out_dir, fmt, *extra, timeout=300)
                 if "EXPORT_OK" not in (r.stdout or ""):
                     err = next((ln for ln in reversed((r.stdout or "").splitlines()) if "Error" in ln), "")

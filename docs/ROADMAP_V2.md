@@ -33,7 +33,7 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 | R1 | **`inspect_rig` multivista (`frente + lateral + costas`) com grade `0..1`** — `side_map.png` salvo pelo Blender + folha 3 painéis em `rig_report.py` (funciona também em rigs antigos) | Agente passa a corrigir `u`, `v` **e `uy`** com precisão real, de graça | M | ✅ |
 | R2 | **Loop assistido de rig (`rig_audit` / protocolo nas skills)** — score automático + checklist visual que guia o agente a propor `guidance` e re-testar com a mesma câmera | Muito menos rigs tortos na 1ª entrega | M | ⬜ |
 | R3 | **Mais arquétipos de esqueleto** — ex.: `winged_humanoid` (anjo/gárgula), `arachnid`/`insect` (6–8 patas), `floating` (fantasma/drone) | Abre o sistema para chefes, inimigos e criaturas não-padrão | G | ⬜ |
-| R4 | **Sockets / pontos de encaixe automáticos** (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`) exportados como empties/attachments | Equipar espada, escudo, chapéu e mochila direto na engine | M | ⬜ |
+| R4 | **Sockets / pontos de encaixe automáticos** (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`) exportados como empties/attachments | Equipar espada, escudo, chapéu e mochila direto na engine | M | ✅ |
 | R5 | **Ajuste interativo de juntas (gizmos) no viewer web** — arrastar juntas direto no 3D e re-rodar `rig_model(guidance=...)` | Controle fino para quem prefere mexer com o mouse | G | ⬜ |
 
 ---
@@ -42,11 +42,11 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 
 | ID | Entrega | Impacto | Esforço | Status |
 |---|---|---|---|---|
-| A1 | **Novos clips procedurais de jogo** — `Die`/`Death`, `StrafeLeft`/`StrafeRight`, `Carry`, `Swim`, `Interact`, `Block` (humanoide) + mais clips para `bird`/`quadruped`/`serpent` | Pacote completo pronto para jogo sem depender de assets externos | M | ⬜ |
+| A1 | **Novos clips procedurais de jogo** — `Die`, `StrafeLeft`, `StrafeRight`, `Carry`, `Swim`, `Interact`, `Block` (humanoide) | Pacote completo pronto para jogo sem depender de assets externos | M | ✅ |
 | A2 | **Importação e retargeting de BVH / Mixamo FBX** (`retarget_animation` via `rig_blender` + MCP + CLI + UI) | Usar milhares de animações prontas do Mixamo/mocap no seu personagem gerado | G | ⬜ |
-| A3 | **Seleção e exportação granular de clips** (`clips=[...]`, animação separada `.glb`/`.fbx`, bake de root motion ou in-place) | Arquivos mais leves e controle exato para Unity/Godot/Roblox/Unreal | M | ⬜ |
+| A3 | **Seleção e exportação granular de clips** (`?clips=`, `export_model(clips=[...])`, `3de get --clips`) | Arquivos mais leves e controle exato para Unity/Godot/Roblox/Unreal | M | ✅ |
 | A4 | **Editor leve de pose / ajustes de animação** (intensidade de balanço, velocidade, `arm_lift`, loop on/off, preview com `pose={}`) | Personalizar energia do movimento ("pesado", "ágil", "ferido") | M | ⬜ |
-| A5 | **Qualidade de movimento e contato de pés** — checagem automática de foot-sliding e penetração no chão em `Walk`/`Run`/`Idle` | Elimina "patinação" e pés afundando antes mesmo de exportar | M | ⬜ |
+| A5 | **Qualidade de movimento e contato de pés** — checagem automática de foot-sliding e penetração no chão em `Idle`/`Walk`/`Run` (`foot_contact` + `rig_findings`) | Elimina "patinação" e pés afundando antes mesmo de exportar | M | ✅ |
 
 ---
 
@@ -54,7 +54,7 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 
 | ID | Entrega | Impacto | Esforço | Status |
 |---|---|---|---|---|
-| U1 | **Comparador lado a lado sincronizado** — dois modelos/versões com câmera espelhada (útil para sementes, antes/depois do `retopo`, PBR vs legado) | Decisão visual instantânea na web UI | M | ⬜ |
+| U1 | **Comparador lado a lado sincronizado** — dois modelos no mesmo contexto WebGL (1 GPU context, câmera espelhada em todos os modos PBR/clay/wire) | Decisão visual instantânea na web UI | M | ✅ |
 | U2 | **Timeline de animação no viewport** — play/pause, scrubber, velocidades `0.25×`–`2×`, reiniciar (`R`), loop (`L`), frame/tempo em segundos | Revisar animações como num viewer profissional | M | ✅ |
 | U3 | **Inspetor de canais PBR e wireframe** — dropdown `PBR` (`Albedo | AO | Roughness | Metallic`) via `CanvasTexture` + `Textura | Clay | Wire | Normais` | Diagnóstico visual imediato (ex.: pegar `metallic` alto ou UV esticado) | M | ✅ |
 | U4 | **Organização da biblioteca** — favoritos (`starred`), `tags`, busca, filtros (rigado, retopo, PBR, estilo) e ações em lote | Essencial quando o projeto cresce para 50–200 assets | P | ⬜ |
@@ -88,4 +88,5 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 | Data | Commit | Itens | Resumo |
 |---|---|---|---|
 | 2026-12-20 | `d937403` | Setup | Branch `v2-studio` criada a partir de `main` (`4619dbf`, PR #8) e roadmap inicial registrado. |
-| 2026-12-20 | *(este commit)* | Onda 1 (`Q1`, `Q2`, `R1`, `U2`, `U3`) | Pré-estimativa `dual_grid` por área (calibrada em 10 props), `metallic_max` opcional (API/MCP/CLI/worker), `inspect_rig` 3 vistas (`FRONT | SIDE | BACK` + `side_map.png`), inspetor de canais PBR no viewport (`Albedo/AO/Roughness/Metallic`) e timeline com `1.5×`/`2×`, `R`, `L` e segundos. |
+| 2026-12-20 | `f450953` | Onda 1 (`Q1`, `Q2`, `R1`, `U2`, `U3`) | Pré-estimativa `dual_grid` por área (calibrada em 10 props), `metallic_max` opcional (API/MCP/CLI/worker), `inspect_rig` 3 vistas (`FRONT | SIDE | BACK` + `side_map.png`), inspetor de canais PBR no viewport (`Albedo/AO/Roughness/Metallic`) e timeline com `1.5×`/`2×`, `R`, `L` e segundos. |
+| 2026-12-20 | *(este commit)* | Onda 2 (`A1`, `A3`, `A5`, `R4`, `U1`) | 7 novos clips humanoides (`Die`, `StrafeLeft`, `StrafeRight`, `Carry`, `Swim`, `Block`, `Interact`), sockets automáticos (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`), checagem de foot-slide/chão (`foot_contact` + `rig_findings`), export granular `?clips=` (Blender/API/MCP/CLI) e comparador lado a lado em 1 único contexto WebGL. |

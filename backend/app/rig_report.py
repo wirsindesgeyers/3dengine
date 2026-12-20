@@ -187,6 +187,12 @@ def rig_findings(metrics: dict[str, Any]) -> list[dict[str, str]]:
     if (metrics.get("loose_pieces") or 0) > 12:
         add("info", f"{metrics['loose_pieces']} loose mesh pieces move rigidly with one bone each.",
             "Fine for armour or accessories; if a piece follows the wrong bone, give its box a regions follow.")
+    fc = metrics.get("foot_contact") or {}
+    if fc and not fc.get("ok", True):
+        add("medium",
+            f"Foot contact issue in Walk/Run/Idle: floor penetration {fc.get('floor_penetration_h')}H, "
+            f"slide {fc.get('foot_slide_h')}H (good <= 0.035H / 0.14H).",
+            "Check ankleL/R and toeL/R heights with inspect_rig and adjust them with guidance.")
     return out
 
 
@@ -211,7 +217,7 @@ def build_report(job: dict[str, Any]) -> dict[str, Any]:
         "id": job.get("id"), "title": job.get("title"), "rig_type": metrics.get("rig_type"),
         "detected": metrics.get("detected"), "guided_by_you": bool(metrics.get("guided")),
         "notes": metrics.get("notes"), "body_pose": metrics.get("body_pose"), "rig_quality": metrics.get("rig_quality"),
-        "bones": metrics.get("bones"),
+        "bones": metrics.get("bones"), "sockets": metrics.get("sockets") or [], "foot_contact": metrics.get("foot_contact"),
         "animations": [c.get("name") for c in metrics.get("clips") or []] or metrics.get("animations"),
         "joints": joints_uv(metrics), "guidance_in_use": params.get("guidance") or None,
         "findings": rig_findings(metrics),

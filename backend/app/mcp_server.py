@@ -1832,9 +1832,14 @@ def create_mcp_server(
         job_id: Annotated[str, Field(description="Finished job ID to export.")],
         output_path: Annotated[str, Field(description="Destination directory or full file path where the exported asset will be saved.")],
         fmt: Annotated[ExportFormatName, Field(description="Export format: glb, roblox (studs, <=20k tris, R15 bones), godot (meters, SkeletonProfileHumanoid), fbx_lod (Unity Humanoid + LODs + UCX), unreal (UE Mannequin bones + LODs + UCX), fbx, obj, gltf, stl, ply, usdz.")] = "glb",
+        clips: Annotated[list[str] | None, Field(description="Optional list of animation clip names to keep in the export (e.g. ['Idle', 'Walk', 'Run']); omits the rest for smaller files.")] = None,
     ) -> dict[str, Any]:
-        """Export a finished 3D model to disk in a game-engine or DCC format."""
-        raw, headers = await backend.bytes_req(f"/api/jobs/{job_id}/export/{fmt}", timeout=300.0)
+        """Export a finished 3D model to disk in a game-engine or DCC format, optionally filtered to selected animation clips."""
+        url = f"/api/jobs/{job_id}/export/{fmt}"
+        clean_clips = [c.strip() for c in (clips or []) if c and c.strip()]
+        if clean_clips:
+            url += "?clips=" + urllib.parse.quote(",".join(clean_clips))
+        raw, headers = await backend.bytes_req(url, timeout=300.0)
         dest = Path(output_path).expanduser().resolve()
         if dest.exists() and dest.is_dir() or not dest.suffix:
             dest.mkdir(parents=True, exist_ok=True)
@@ -1844,7 +1849,10 @@ def create_mcp_server(
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(raw)
-        return {"job_id": job_id, "format": fmt, "path": str(dest), "bytes": len(raw)}
+        out_res: dict[str, Any] = {"job_id": job_id, "format": fmt, "path": str(dest), "bytes": len(raw)}
+        if clean_clips:
+            out_res["clips"] = clean_clips
+        return out_res
 
     @mcp.tool(annotations=MUTATE)
     async def rename_model(

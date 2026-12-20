@@ -96,7 +96,7 @@ Os renders de modelos com textura são feitos sem sombreado, para a cor vista se
 - `regenerate_model` — gera nova semente (`variation`) ou mais detalhe de forma (`quality`), aceitando opcionalmente `candidates` (1..8) para seleção automática best-of-N (consenso + detectores geométricos + silhueta). `engine` refaz no outro motor; `count` (1..4, só `variation`) faz várias sementes e devolve a folha de comparação; `rig=False` deixa o esqueleto de fora das candidatas.
 
 ### Exportação e ciclo de vida
-- `export_model` — exporta em `glb`, `roblox` (studs + R15), `godot` (`SkeletonProfileHumanoid`), `fbx_lod` (Unity Humanoid + LODs), `unreal` (UE Mannequin + LODs + `UCX_`), `fbx`, `obj`, `gltf`, `stl`, `ply` ou `usdz`.
+- `export_model` — exporta em `glb`, `roblox` (studs + R15), `godot` (`SkeletonProfileHumanoid`), `fbx_lod` (Unity Humanoid + LODs), `unreal` (UE Mannequin + LODs + `UCX_`), `fbx`, `obj`, `gltf`, `stl`, `ply` ou `usdz`, com filtro opcional `clips=[...]` para levar só as animações necessárias (e preservando os sockets `HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`!).
 - `rename_model` — renomeia o modelo e todas as suas versões derivadas.
 - `retry_job` — reenvia um job que falhou ou foi cancelado com os mesmos parâmetros.
 - `cancel_job` — cancela um job na fila ou em execução.

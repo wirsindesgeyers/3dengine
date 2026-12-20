@@ -63,6 +63,7 @@ function sendThumb(capture: Capture) {
 
 export default function Viewport() {
   const job = useStore((s) => (s.selectedId ? s.jobs[s.selectedId] : null));
+  const allJobs = useStore((s) => s.jobs);
   const viewMode = useStore((s) => s.viewMode);
   const setViewMode = useStore((s) => s.setViewMode);
   const backdrop = useStore((s) => s.backdrop);
@@ -82,9 +83,26 @@ export default function Viewport() {
   const [fitKey, setFitKey] = useState(0);
   const [showSource, setShowSource] = useState(true);
   const [pbrOpen, setPbrOpen] = useState(false);
+  const [compareId, setCompareId] = useState<string | null>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
   const pbrRef = useRef<HTMLDivElement>(null);
+  const cmpRef = useRef<HTMLDivElement>(null);
   useDismiss(pbrRef, pbrOpen, () => setPbrOpen(false));
+  useDismiss(cmpRef, compareOpen, () => setCompareOpen(false));
   const activePbr = PBR_CHANNELS.find((c) => c.value === viewMode) ?? null;
+  const comparable = useMemo(
+    () =>
+      Object.values(allJobs)
+        .filter((j) => j.status === "done" && j.id !== job?.id && j.result?.model_url)
+        .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))
+        .slice(0, 20),
+    [allJobs, job?.id],
+  );
+  const compareJob = compareId && allJobs[compareId]?.status === "done" && compareId !== job?.id ? allJobs[compareId] : null;
+  const compareUrl = compareJob?.result?.model_url ?? null;
+  useEffect(() => {
+    if (compareId && compareId === job?.id) setCompareId(null);
+  }, [compareId, job?.id]);
 
   // --- GPU yield: snapshot the canvas, then unmount it (frees the WebGL context + its VRAM) ---
   const [override, setOverride] = useState(false);
@@ -167,6 +185,37 @@ export default function Viewport() {
             </button>
           ))}
         </div>
+        {url && comparable.length > 0 && (
+          <div className="cmp-wrap" ref={cmpRef}>
+            <button
+              className="btn sm glass"
+              aria-pressed={!!compareUrl}
+              aria-expanded={compareOpen}
+              onClick={() => (compareUrl ? setCompareId(null) : setCompareOpen((o) => !o))}
+              title={compareUrl ? "Sair da comparação lado a lado" : "Comparar lado a lado com outro modelo (câmera sincronizada)"}
+            >
+              {compareUrl ? "Comparando ×" : "Comparar"}
+            </button>
+            {compareOpen && !compareUrl && (
+              <div className="menu cmp-menu" role="menu" aria-label="Escolher modelo para comparar">
+                {comparable.map((c) => (
+                  <button
+                    key={c.id}
+                    role="menuitem"
+                    onClick={() => {
+                      setCompareId(c.id);
+                      setCompareOpen(false);
+                      setFitKey((k) => k + 1);
+                    }}
+                  >
+                    <b>{c.title || c.id}</b>
+                    <span className="hint num">{c.id.slice(0, 8)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {url && (
           <button className="btn sm glass" aria-pressed={showGrid} onClick={toggleGrid} title="Mostrar o chão quadriculado">
             Chão
@@ -209,10 +258,25 @@ export default function Viewport() {
             <Lightformer form="ring" intensity={0.6} position={[0, 4, -4]} scale={2} />
           </Environment>
           <Suspense fallback={<LoadingSignal />}>
-            <Bounds key={`${url}-${fitKey}`} fit clip observe margin={1.25}>
-              <Center top>
-                <Model url={url} mode={viewMode} clip={clip} skeleton={showSkeleton} onReady={() => sendThumb(capture)} />
-              </Center>
+            <Bounds key={`${url}-${compareUrl ?? ""}-${fitKey}`} fit clip observe margin={1.25}>
+              {compareUrl ? (
+                <group>
+                  <group position={[-0.95, 0, 0]}>
+                    <Center top>
+                      <Model url={url} mode={viewMode} clip={clip} skeleton={showSkeleton} onReady={() => sendThumb(capture)} />
+                    </Center>
+                  </group>
+                  <group position={[0.95, 0, 0]}>
+                    <Center top>
+                      <Model url={compareUrl} mode={viewMode} clip={clip} skeleton={showSkeleton} />
+                    </Center>
+                  </group>
+                </group>
+              ) : (
+                <Center top>
+                  <Model url={url} mode={viewMode} clip={clip} skeleton={showSkeleton} onReady={() => sendThumb(capture)} />
+                </Center>
+              )}
             </Bounds>
           </Suspense>
           {showGrid && (
@@ -223,6 +287,13 @@ export default function Viewport() {
       )}
 
       {url && !paused && modelLoading && <div className="vp-empty"><span className="vp-loading-text">Carregando modelo…</span></div>}
+
+      {url && compareJob && job && !paused && (
+        <div className="cmp-labels" aria-hidden>
+          <span className="glass">Esq.: {job.title || job.id.slice(0, 8)}</span>
+          <span className="glass">Dir.: {compareJob.title || compareJob.id.slice(0, 8)}</span>
+        </div>
+      )}
 
       {url && !paused && (rigged || clips.length > 0) && <AnimBar clips={clips} />}
 

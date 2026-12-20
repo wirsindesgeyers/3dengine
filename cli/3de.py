@@ -811,8 +811,11 @@ def cmd_get(args) -> int:
     dest = Path(args.out or ".").expanduser().resolve()
     if not dest.suffix:
         dest.mkdir(parents=True, exist_ok=True)
-    print(f"exportando ({args.fmt})… formatos além de glb passam pelo Blender e levam alguns segundos", file=sys.stderr)
-    f = download(f"/api/jobs/{args.job}/export/{args.fmt}", dest)
+    print(f"exportando ({args.fmt})… formatos além de glb (ou com --clips) passam pelo Blender e levam alguns segundos", file=sys.stderr)
+    url = f"/api/jobs/{args.job}/export/{args.fmt}"
+    if args.clips:
+        url += "?clips=" + urllib.parse.quote(",".join(c.strip() for c in args.clips.split(",") if c.strip()))
+    f = download(url, dest)
     out(args, {"path": str(f)}, f"salvo: {f}")
     return 0
 
@@ -1205,6 +1208,7 @@ def main(argv: list[str] | None = None) -> int:
     p = add("get", cmd_get, "baixa o modelo")
     p.add_argument("job")
     p.add_argument("--fmt", choices=FORMATS, default="glb")
+    p.add_argument("--clips", help="lista separada por vírgula dos clips a manter no export (ex.: Idle,Walk,Run)")
     p.add_argument("--out", help="pasta ou caminho do arquivo (padrão: pasta atual)")
 
     p = add("fetch", cmd_fetch, "baixa uma imagem da web (referência/inspiração)")

@@ -145,6 +145,118 @@ def _align_turnaround(align_fn, front_mask_fn, render, refs_np: dict, base_azim:
     return best_aligned, best_azim
 
 
+def bake_ambient_occlusion(
+    raster,
+    verts_np,
+    faces_np,
+    uvs_np,
+    normals_np,
+    tex_size: int,
+    *,
+    n_views: int = 28,
+    rast_res: int = 256,
+) -> tuple:
+    """Fast GPU multi-view hemisphere depth-buffer Ambient Occlusion -> uint8 [tex_size, tex_size].
+
+    Packs real 3D self-occlusion into the `R` channel of glTF ORM (`metallic_roughness.png`),
+    so Godot/Unity/Unreal/Blender get contact shadows in crevices, pockets, and under rims.
+    """
+    import math
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+
+    device = "cuda"
+    v_t = torch.from_numpy(verts_np.astype(np.float32)).to(device)
+    n_t = F.normalize(torch.from_numpy(normals_np.astype(np.float32)).to(device), dim=-1)
+    f_t = torch.from_numpy(faces_np.astype(np.int32)).to(device)
+    uv_t = torch.from_numpy(uvs_np.astype(np.float32)).to(device)
+
+    lo = v_t.min(0).values
+    hi = v_t.max(0).values
+    center = (lo + hi) * 0.5
+    radius = float((hi - lo).norm().item()) * 0.55
+    if radius < 1e-6:
+        return np.full((tex_size, tex_size), 255, dtype=np.uint8), {"ao_mean": 1.0, "ao_min": 1.0, "views": 0}
+
+    # Pre-rasterize UV-space world position & normal once at tex_size (downsampled to <= 1024 for speed)
+    ao_size = min(tex_size, 1024)
+    one = torch.ones_like(uv_t[:, :1])
+    uv_clip = torch.cat([uv_t[:, :1] * 2.0 - 1.0, (1.0 - uv_t[:, 1:2]) * 2.0 - 1.0, torch.zeros_like(one), one], dim=-1)[None]
+    findices, bary = raster.rasterize(uv_clip, f_t, (ao_size, ao_size))
+    covered = findices > 0
+    if not bool(covered.any()):
+        return np.full((tex_size, tex_size), 255, dtype=np.uint8), {"ao_mean": 1.0, "ao_min": 1.0, "views": 0}
+    attrs = torch.cat([v_t, n_t], dim=-1)[None]
+    texel = raster.interpolate(attrs, findices, bary, f_t)[0]
+    P = texel[..., :3]
+    N = F.normalize(texel[..., 3:6], dim=-1)
+
+    # Fibonacci sphere directions (biased slightly toward upper/equatorial hemisphere)
+    golden = math.pi * (3.0 - math.sqrt(5.0))
+    dirs = []
+    for i in range(n_views):
+        y = 1.0 - (i / float(max(1, n_views - 1))) * 1.65  # +1.0 down to -0.65
+        r_xz = math.sqrt(max(0.0, 1.0 - y * y))
+        theta = golden * i
+        dirs.append((math.cos(theta) * r_xz, y, math.sin(theta) * r_xz))
+
+    vis_sum = torch.zeros((ao_size, ao_size), device=device, dtype=torch.float32)
+    w_sum = torch.zeros((ao_size, ao_size), device=device, dtype=torch.float32)
+    bias = radius * 0.032
+    soft = radius * 0.065
+
+    v_rel = v_t - center
+    p_rel = P - center
+    for dx, dy, dz in dirs:
+        d = torch.tensor([dx, dy, dz], device=device, dtype=torch.float32)
+        d = F.normalize(d, dim=0)
+        up = torch.tensor([0.0, 1.0, 0.0], device=device) if abs(dy) < 0.9 else torch.tensor([0.0, 0.0, 1.0], device=device)
+        right = F.normalize(torch.cross(up, d, dim=0), dim=0)
+        true_up = torch.cross(d, right, dim=0)
+
+        # Orthographic projection in [-radius, +radius], depth increases away from camera
+        vx = (v_rel @ right) / radius
+        vy = (v_rel @ true_up) / radius
+        vz = -(v_rel @ d) / radius  # smaller = closer to camera
+        v_clip = torch.stack([vx, vy, vz.clamp(-0.99, 0.99), torch.ones_like(vx)], dim=-1)[None]
+        dfi, dbary = raster.rasterize(v_clip, f_t, (rast_res, rast_res))
+        dmap = raster.interpolate(vz[None, :, None].contiguous(), dfi, dbary, f_t)[0, ..., 0]
+        dmap = torch.where(dfi > 0, dmap, torch.full_like(dmap, 1e6))
+
+        cos = (N @ d).clamp(min=0.0)
+        active = covered & (cos > 0.05)
+        if not bool(active.any()):
+            continue
+        px = (p_rel @ right) / radius
+        py = (p_rel @ true_up) / radius
+        pz = -(p_rel @ d) / radius
+        grid = torch.stack([px, py], dim=-1)[None]
+        surf_z = F.grid_sample(dmap[None, None], grid, mode="bilinear", padding_mode="border", align_corners=False)[0, 0]
+        # Occluded if camera hit a surface strictly closer than this texel (beyond self-bias)
+        diff = (pz - surf_z) * radius
+        occ = ((diff - bias) / max(soft, 1e-5)).clamp(0.0, 1.0)
+        vis = 1.0 - occ
+        vis_sum = torch.where(active, vis_sum + vis * cos, vis_sum)
+        w_sum = torch.where(active, w_sum + cos, w_sum)
+
+    ao = torch.where(w_sum > 1e-4, vis_sum / w_sum.clamp(min=1e-4), torch.ones_like(vis_sum))
+    # Gentle shaping keeps crevices crisp without crushing dark painted surfaces
+    ao = ao.clamp(0.18, 1.0).pow(0.85)
+    vals = ao[covered]
+    ao_u8 = (ao.cpu().numpy() * 255.0 + 0.5).astype(np.uint8)
+    if ao_size != tex_size:
+        import cv2
+
+        ao_u8 = cv2.resize(ao_u8, (tex_size, tex_size), interpolation=cv2.INTER_LINEAR)
+    stats = {
+        "ao_mean": round(float(vals.mean().item()), 4) if vals.numel() else 1.0,
+        "ao_p10": round(float(torch.quantile(vals, 0.10).item()), 4) if vals.numel() else 1.0,
+        "views": n_views,
+    }
+    return ao_u8, stats
+
+
 def run_finish_inline(
     ctx,
     mesh,
@@ -345,13 +457,27 @@ def run_finish_inline(
     buf = io.BytesIO()
     albedo_img.save(buf, format="JPEG", quality=92)
     mr_out_img = None
+    ao_stats = None
     if mr_img is not None:
-        mr_img.save(ctx.out("metallic_roughness.png"))
-        mr_out_img = mr_img
+        mr_arr = np.asarray(mr_img, np.uint8).copy()
+        try:
+            t_ao = time.perf_counter()
+            ao_u8, ao_stats = bake_ambient_occlusion(
+                raster, np.asarray(mesh.vertices, np.float32), np.asarray(mesh.faces, np.int64),
+                uvs, smooth_n, tex_size,
+            )
+            ao_u8 = extend_charts(ao_u8, covered)
+            mr_arr[..., 0] = ao_u8
+            timings["ao_s"] = round(time.perf_counter() - t_ao, 2)
+        except Exception as e:  # noqa: BLE001 — keep ORM export alive if AO fails
+            ctx.log(f"AO bake failed, keeping R=255: {e}", "warning")
+        mr_out_img = Image.fromarray(mr_arr, "RGB")
+        mr_out_img.save(ctx.out("metallic_roughness.png"))
     material = trimesh.visual.material.PBRMaterial(
         name="trellis2_pbr",
         baseColorTexture=Image.open(io.BytesIO(buf.getvalue())),
         metallicRoughnessTexture=mr_out_img,
+        occlusionTexture=mr_out_img,
         normalTexture=normal_img,
         metallicFactor=1.0 if mr_out_img is not None else 0.0,
         roughnessFactor=1.0 if mr_out_img is not None else float(p.get("roughness", 0.8)),
@@ -392,8 +518,11 @@ def run_finish_inline(
     if normal_stats:
         res["normal_bake"] = normal_stats
     if mr_img is not None:
-        mr_np = np.asarray(mr_img, np.float32) / 255.0
+        mr_np = np.asarray(mr_out_img, np.float32) / 255.0
         cov_px = mr_np[covered] if covered.any() else mr_np.reshape(-1, 3)
+        res["ao_mean"] = round(float(cov_px[:, 0].mean()), 4)
         res["roughness_mean"] = round(float(cov_px[:, 1].mean()), 4)
         res["metallic_mean"] = round(float(cov_px[:, 2].mean()), 4)
+    if ao_stats:
+        res["ao_bake"] = ao_stats
     return res

@@ -96,6 +96,20 @@ MODELS: dict[str, ModelEntry] = {
             ("hunyuan3d-delight-v2-0/model_index.json",), 4.4, HUNYUAN_LICENSE,
             "Tira a luz e a sombra da imagem antes de pintar",
         ),
+        ModelEntry(
+            "trellis2_shape_enc", "TRELLIS.2 shape encoder", "microsoft/TRELLIS.2-4B",
+            ("ckpts/shape_enc_next_dc_f16c32_fp16.*",),
+            "trellis2_shape_enc",
+            ("shape_enc_next_dc_f16c32_fp16.safetensors",),
+            0.68, "MIT", "Codifica a malha 3D para a textura PBR híbrida",
+        ),
+        ModelEntry(
+            "trellis2_tex", "TRELLIS.2-4B textura PBR", "microsoft/TRELLIS.2-4B",
+            ("ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16.*", "ckpts/tex_dec_next_dc_f16c32_fp16.*"),
+            "trellis2_tex",
+            ("slat_flow_imgshape2tex_dit_1_3B_1024_bf16.safetensors", "tex_dec_next_dc_f16c32_fp16.safetensors"),
+            3.53, "MIT", "Gera cor, metal e rugosidade em 360° (INT8 ~1,4 GB VRAM)",
+        ),
     )
 }
 
@@ -133,10 +147,10 @@ PACKS: dict[str, Pack] = {
         ),
         Pack(
             "standard", "Padrão",
-            "A configuração em que o projeto foi desenvolvido e medido. Forma, textura 2048 px e recorte completos.",
+            "A configuração medida na RTX 4060 8 GB. Forma Hunyuan3D-2mini + textura PBR 3D (TRELLIS.2-4B) e recorte completo.",
             "RTX 4060 8 GB · 16 GB de RAM · Ryzen 5 5500 (testado)",
             min_vram_mb=7500, min_ram_mb=15000, tested=True,
-            models=("birefnet", "hy3d2mini_turbo", "hy3d2_paint", "hy3d2_delight"),
+            models=("birefnet", "hy3d2mini_turbo", "trellis2_shape_enc", "trellis2_tex", "hy3d2_paint", "hy3d2_delight"),
         ),
         Pack(
             "high", "Alto",
@@ -160,6 +174,7 @@ WORKER_MODELS: dict[str, tuple[str, ...]] = {
     "bg_remove": ("birefnet", "birefnet_lite"),
     "shape_hy3d": ("hy3d2mini_turbo", "hy3d2_turbo"),
     "texture_hy3d": ("hy3d2_paint", "hy3d2_delight"),
+    "texture_pbr": ("trellis2_shape_enc", "trellis2_tex"),
 }
 
 

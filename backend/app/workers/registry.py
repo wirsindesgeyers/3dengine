@@ -35,7 +35,11 @@ def load_worker(name: str) -> WorkerDef:
     cfg = tomllib.loads((folder / "worker.toml").read_text(encoding="utf-8"))
     extra: dict[str, str] = {}
     if cfg.get("external") == "pixal3d":
-        root = pixal3d.home(settingsmod.load())
+        if name == "texture_pbr":
+            raw_t2 = os.environ.get(pixal3d.TRELLIS2_HOME_ENV) or str(settingsmod.load().get("trellis2_path") or "").strip().strip('"')
+            root = Path(raw_t2) if raw_t2 else pixal3d.home(settingsmod.load())
+        else:
+            root = pixal3d.home(settingsmod.load())
         python = python_of_venv(root / "venv")
         hint = "see docs/PIXAL3D.md"
         extra["PIXAL3D_HOME"] = str(root)

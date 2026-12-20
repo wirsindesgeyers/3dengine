@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { bodyMapUrl } from "../../lib/api";
+import { bodyMapUrl, runJobAction } from "../../lib/api";
 import { downloadExport } from "../../lib/download";
 import { EXPORTS, TARGET_LABEL } from "../../lib/presets";
 import { useStore } from "../../lib/store";
@@ -9,7 +9,7 @@ import { IconChevron, IconDownload, IconInfo } from "../../ui/icons";
 import { useDismiss } from "../../ui/useDismiss";
 
 const fmtN = (n: number) => n.toLocaleString("pt-BR");
-const MAP_LABELS: Record<string, string> = { baseColor: "Cores", normal: "Relevo" };
+const MAP_LABELS: Record<string, string> = { baseColor: "Cores", metallicRoughness: "ORM (AO/Rgh/Met)", normal: "Relevo" };
 const RIG_TYPE_LABEL: Record<string, string> = {
   humanoid: "Humanoide",
   bird: "Ave",
@@ -79,12 +79,34 @@ export function DetailsButton({ job }: { job: Job }) {
 
 function Details({ job }: { job: Job }) {
   const m = job.result?.metrics;
+  const select = useStore((s) => s.select);
+  const showToast = useStore((s) => s.showToast);
+  const setOpen = useStore((s) => s.setDetailsOpen);
+  const [retopoBusy, setRetopoBusy] = useState(false);
   if (!m) return <p className="hint">Sem dados deste modelo.</p>;
   const map = bodyMapUrl(job);
+
+  const startRetopo = async (targetFaces: number) => {
+    setRetopoBusy(true);
+    try {
+      const next = await runJobAction(job.id, "retopo", { target_faces: targetFaces });
+      setOpen(false);
+      select(next.id);
+      showToast(`Retopologia quad (${targetFaces / 1000}k) na fila.`, "ok");
+    } catch (e) {
+      showToast((e as Error).message);
+    } finally {
+      setRetopoBusy(false);
+    }
+  };
   return (
     <>
       <dl className="facts">
         {m.tris !== undefined && <Fact k="Triângulos" v={fmtN(m.tris)} />}
+        {m.quads !== undefined && m.quad_pct !== undefined && (
+          <Fact k="Quads" v={`${fmtN(m.quads)} (${m.quad_pct.toFixed(0)}%)`} />
+        )}
+        {m.ao_mean !== undefined && <Fact k="AO médio" v={`${Math.round(m.ao_mean * 100)}%`} />}
         {m.size_bytes !== undefined && <Fact k="Arquivo" v={`${(m.size_bytes / 1024 / 1024).toFixed(1)} MB`} />}
         {m.dimensions_m && <Fact k="Tamanho" v={`${m.dimensions_m.map((d) => d.toFixed(2)).join(" × ")} m`} />}
         <Fact k="Tempo" v={`${Math.round(job.result!.total_s)} s`} />
@@ -142,6 +164,23 @@ function Details({ job }: { job: Job }) {
           )}
         </div>
       )}
+      <div className="opt-row" style={{ marginTop: 8 }}>
+        <span className="opt-label">Retopologia quad</span>
+        <div className="opt-ctl" style={{ display: "flex", gap: 4 }}>
+          {[2000, 4000, 8000].map((faces) => (
+            <button
+              key={faces}
+              type="button"
+              className="chip-btn"
+              disabled={retopoBusy || job.status !== "done"}
+              onClick={() => startRetopo(faces)}
+              title="Converter em malha quad (Blender QuadriFlow) + rebake PBR automático"
+            >
+              {faces / 1000}k
+            </button>
+          ))}
+        </div>
+      </div>
       <Disclosure label="Etapas">
         {job.result!.stages.map((s, i) => (
           <div className="stage-row" key={`${s.worker}-${i}`}>

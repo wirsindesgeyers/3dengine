@@ -18,6 +18,7 @@ from ..config import STORAGE_DIR
 from ..workers.manager import python_of_venv
 
 HOME_ENV = "HARNESS_PIXAL3D_HOME"
+TRELLIS2_HOME_ENV = "HARNESS_TRELLIS2_HOME"
 ENGINES = ("auto", "hunyuan", "pixal3d")
 # what "auto" sends to Pixal3D: where it measured better (faces, hair, sides and back). Flat objects,
 # packaging, text and labels were measured better on the default engine.

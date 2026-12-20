@@ -363,13 +363,27 @@ def _swap_base_color(nt, bsdf, out):
 
 
 def _swap_orm(nt, bsdf, out):
-    """Pack (1.0, Roughness, Metallic) into RGB so Blender writes exact glTF ORM values."""
+    """Pack (AO, Roughness, Metallic) into RGB so Blender preserves glTF ORM values."""
     em = nt.nodes.new("ShaderNodeEmission")
     comb = nt.nodes.new("ShaderNodeCombineColor")
     comb.mode = "RGB"
-    comb.inputs["Red"].default_value = 1.0
-
+    # Preserve existing Red (AO) channel when Metallic/Roughness comes from a Separate Color node
+    ao_sock = None
     r_sock = bsdf.inputs["Roughness"]
+    if r_sock.is_linked and r_sock.links[0].from_node.type == "SEPARATE_COLOR":
+        src_col = r_sock.links[0].from_node.inputs["Color"]
+        if src_col.is_linked:
+            sep_ao = nt.nodes.new("ShaderNodeSeparateColor")
+            sep_ao.mode = "RGB"
+            nt.links.new(src_col.links[0].from_socket, sep_ao.inputs["Color"])
+            ao_sock = sep_ao.outputs["Red"]
+    created = [comb, em]
+    if ao_sock is not None:
+        nt.links.new(ao_sock, comb.inputs["Red"])
+        created.append(ao_sock.node)
+    else:
+        comb.inputs["Red"].default_value = 1.0
+
     if r_sock.is_linked:
         nt.links.new(r_sock.links[0].from_socket, comb.inputs["Green"])
     else:
@@ -383,7 +397,7 @@ def _swap_orm(nt, bsdf, out):
 
     nt.links.new(comb.outputs["Color"], em.inputs["Color"])
     nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
-    return [comb, em]
+    return created
 
 
 def _uv_coverage_of_image(img: bpy.types.Image) -> float:

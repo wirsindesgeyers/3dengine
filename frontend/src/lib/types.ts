@@ -24,6 +24,12 @@ export interface MeshMetrics {
   tris: number;
   verts: number;
   tris_in: number;
+  quads?: number;
+  quad_pct?: number;
+  non_manifold_edges?: number;
+  ao_mean?: number;
+  metallic_mean?: number;
+  roughness_mean?: number;
   watertight: boolean;
   size_bytes: number;
   dimensions_m: [number, number, number];

@@ -17,7 +17,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 
 from . import chat as chatmod
-from . import rig_report, view_spec
+from . import pack_audit, rig_report, view_spec
 from . import settings as settingsmod
 from .config import IMAGE_EXTS, MAX_UPLOAD_MB, MESH_EXTS, WORKERS_DIR
 from .core import pixal3d
@@ -1167,6 +1167,96 @@ def register(app: FastAPI, h) -> None:  # h: Harness
             side_png=side_map.read_bytes() if side_map is not None else None,
         )
         return Response(png, media_type="image/png")
+
+    @app.get("/api/projects/{pid}/audit")
+    def audit_project(pid: str, target: str = "roblox") -> dict:
+        """Audit polygon budgets, estimated texture VRAM, PBR/retopo coverage, sockets, and foot contact across a project."""
+        if h.store.get_project(pid) is None:
+            raise HTTPException(404, "projeto não encontrado")
+        jobs = h.store.list(500, pid)
+        return pack_audit.audit_jobs(jobs, target=target)
+
+    @app.get("/api/jobs/{job_id}/icon")
+    def model_icon(job_id: str, size: int = 256, yaw: float = 35.0, elev: float = 18.0) -> FileResponse:
+        """Render a clean transparent RGBA inventory icon for a finished 3D model (cached)."""
+        src = get_done(job_id)
+        model = file_of((src.get("result") or {}).get("model_url"))
+        if model is None:
+            raise HTTPException(410, "o modelo não está mais no disco")
+        sz = max(64, min(1024, int(size)))
+        key = f"icon_{sz}_{int(round(yaw))}_{int(round(elev))}"
+        icon_dir = q.job_dir(job_id) / "export" / "icons"
+        icon_png = icon_dir / f"{key}.png"
+        script = WORKERS_DIR / "render_blender" / "view.py"
+        with _export_lock:
+            if not icon_png.is_file() or icon_png.stat().st_mtime < max(script.stat().st_mtime, model.stat().st_mtime):
+                blender = settingsmod.find_blender(settingsmod.load(h.storage_dir).get("blender_path") or None)
+                if not blender:
+                    raise HTTPException(503, "gerar ícone transparente precisa do Blender")
+                from _sdk.blender import run_blender
+
+                icon_dir.mkdir(parents=True, exist_ok=True)
+                spec_path = icon_dir / f"{key}.json"
+                spec_path.write_text(
+                    json.dumps({
+                        "tile": sz,
+                        "transparent": True,
+                        "views": [{"yaw": float(yaw), "elev": float(elev), "zoom": 1.0, "shading": "textured"}],
+                    }),
+                    encoding="utf-8",
+                )
+                prefix = icon_dir / key
+                r = run_blender(blender, script, model, prefix, spec_path, timeout=180)
+                tile_png = icon_dir / f"{key}.0.png"
+                if "VIEW_OK" not in (r.stdout or "") or not tile_png.is_file():
+                    raise HTTPException(500, "o Blender não conseguiu renderizar o ícone")
+                shutil.move(str(tile_png), str(icon_png))
+        return FileResponse(icon_png, filename=f"{slug(src.get('title') or job_id)}_icon.png", media_type="image/png")
+
+    @app.post("/api/jobs/{job_id}/retarget")
+    async def retarget_animation(
+        job_id: str,
+        file: UploadFile = File(...),
+        name: str = Form(""),
+    ) -> dict:
+        """Retarget an uploaded BVH or Mixamo FBX animation onto a finished rigged model, writing a new GLB."""
+        src = get_done(job_id)
+        model = file_of((src.get("result") or {}).get("model_url"))
+        if model is None:
+            raise HTTPException(410, "o modelo não está mais no disco")
+        if not ((src.get("result") or {}).get("metrics") or {}).get("joints"):
+            raise HTTPException(409, "este modelo não tem esqueleto: faça o rig antes")
+        ext = Path(file.filename or "").suffix.lower()
+        if ext not in (".bvh", ".fbx"):
+            raise HTTPException(415, "envie um arquivo .bvh ou .fbx (Mixamo)")
+        clip_name = slug(name or Path(file.filename or "anim").stem) or "custom_anim"
+        rdir = q.job_dir(job_id) / "retarget"
+        rdir.mkdir(parents=True, exist_ok=True)
+        in_path = rdir / f"src_{clip_name}{ext}"
+        out_glb = rdir / f"{clip_name}.glb"
+        data = await file.read()
+        if len(data) > MAX_UPLOAD_MB * 1024 * 1024:
+            raise HTTPException(413, f"arquivo maior que {MAX_UPLOAD_MB} MB")
+        in_path.write_bytes(data)
+        blender = settingsmod.find_blender(settingsmod.load(h.storage_dir).get("blender_path") or None)
+        if not blender:
+            raise HTTPException(503, "retargeting precisa do Blender (instale ou informe o caminho em Ajustes)")
+        script = WORKERS_DIR / "rig_blender" / "retarget.py"
+        from _sdk.blender import run_blender
+
+        with _export_lock:
+            r = run_blender(blender, script, model, in_path, out_glb, clip_name, timeout=240)
+        line = next((ln for ln in (r.stdout or "").splitlines() if ln.startswith("RETARGET_OK ")), None)
+        if not line or not out_glb.is_file():
+            err = next((ln for ln in reversed((r.stdout or "").splitlines()) if "RETARGET_ERR" in ln or "Error" in ln), "")
+            raise HTTPException(422 if "RETARGET_ERR" in err else 500, err[:300] or "falha no retargeting")
+        info = json.loads(line[len("RETARGET_OK ") :])
+        return {
+            **info,
+            "job_id": job_id,
+            "model_url": f"/files/{job_id}/retarget/{clip_name}.glb",
+            "bytes": out_glb.stat().st_size,
+        }
 
     @app.get("/api/jobs/{job_id}/export/{fmt}")
     def export(job_id: str, fmt: str, clips: str = "") -> FileResponse:

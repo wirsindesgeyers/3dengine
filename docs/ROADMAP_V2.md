@@ -43,7 +43,7 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 | ID | Entrega | Impacto | Esforço | Status |
 |---|---|---|---|---|
 | A1 | **Novos clips procedurais de jogo** — `Die`, `StrafeLeft`, `StrafeRight`, `Carry`, `Swim`, `Interact`, `Block` (humanoide) | Pacote completo pronto para jogo sem depender de assets externos | M | ✅ |
-| A2 | **Importação e retargeting de BVH / Mixamo FBX** (`retarget_animation` via `rig_blender` + MCP + CLI + UI) | Usar milhares de animações prontas do Mixamo/mocap no seu personagem gerado | G | ⬜ |
+| A2 | **Importação e retargeting de BVH / Mixamo FBX** (`workers/rig_blender/retarget.py`, `POST /api/jobs/{id}/retarget`, MCP `import_animation`, CLI `3de anim-import`) | Usar milhares de animações prontas do Mixamo/mocap no seu personagem gerado | G | ✅ |
 | A3 | **Seleção e exportação granular de clips** (`?clips=`, `export_model(clips=[...])`, `3de get --clips`) | Arquivos mais leves e controle exato para Unity/Godot/Roblox/Unreal | M | ✅ |
 | A4 | **Editor leve de pose / ajustes de animação** (intensidade de balanço, velocidade, `arm_lift`, loop on/off, preview com `pose={}`) | Personalizar energia do movimento ("pesado", "ágil", "ferido") | M | ⬜ |
 | A5 | **Qualidade de movimento e contato de pés** — checagem automática de foot-sliding e penetração no chão em `Idle`/`Walk`/`Run` (`foot_contact` + `rig_findings`) | Elimina "patinação" e pés afundando antes mesmo de exportar | M | ✅ |
@@ -68,9 +68,9 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 |---|---|---|---|---|
 | M1 | **Ferramentas MCP de animação e sockets** (`add_animation` / `retarget_animation`, `export_clips`, `set_sockets`) | Agente controla não só o mesh/rig, mas todo o pacote animado | M | ⬜ |
 | M2 | **Criação de kits/lotes consistentes** (`create_batch` por lista JSON/GDD com orçamento de triângulos por asset, estilo e paleta compartilhados) | Montar um pacote coeso de 10–30 props para um jogo inteiro | M | ⬜ |
-| M3 | **Orçamentador / auditor de performance de cena** (`audit_pack`: triângulos totais, VRAM estimada de texturas, `non_manifold`, `ao_mean`, `metallic_mean`, clips faltando) | Qualidade técnica garantida antes de subir para Roblox/Godot/Unity | P | ⬜ |
-| M4 | **Relatório de cena / prefab pronto para engine** — bundle opcional com manifest JSON, LODs, colisão convexa, ícones/thumbnails 2D transparentes dos assets (ótimo para inventário/UI de jogo!) | Conecta o 3dengine direto à UI e ao pipeline do jogo | M | ⬜ |
-| M5 | **Expansão do framework de skills** — adicionar `3dengine-game-pack` (lotes, ícones de inventário, orçamento) e exemplos de `guidance` multivista no `3dengine-rigging` | Qualquer IA conduz projetos inteiros com consistência | P | ⬜ |
+| M3 | **Orçamentador / auditor de performance de cena** (`pack_audit.py`, `GET /api/projects/{pid}/audit`, MCP `audit_pack`, CLI `3de audit`) | Qualidade técnica garantida antes de subir para Roblox/Godot/Unity | P | ✅ |
+| M4 | **Ícones 2D transparentes RGBA** (`GET /api/jobs/{id}/icon`, MCP `render_icon`, CLI `3de icon`) reutilizando `view.py` | Conecta o 3dengine direto à UI e inventário do jogo | M | ✅ |
+| M5 | **Expansão do framework de skills** — nova `3dengine-game-pack` (auditoria, ícones RGBA, retarget BVH/Mixamo, export por clips) | Qualquer IA conduz projetos inteiros com consistência | P | ✅ |
 
 ---
 
@@ -89,4 +89,5 @@ A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude
 |---|---|---|---|
 | 2026-12-20 | `d937403` | Setup | Branch `v2-studio` criada a partir de `main` (`4619dbf`, PR #8) e roadmap inicial registrado. |
 | 2026-12-20 | `f450953` | Onda 1 (`Q1`, `Q2`, `R1`, `U2`, `U3`) | Pré-estimativa `dual_grid` por área (calibrada em 10 props), `metallic_max` opcional (API/MCP/CLI/worker), `inspect_rig` 3 vistas (`FRONT | SIDE | BACK` + `side_map.png`), inspetor de canais PBR no viewport (`Albedo/AO/Roughness/Metallic`) e timeline com `1.5×`/`2×`, `R`, `L` e segundos. |
-| 2026-12-20 | *(este commit)* | Onda 2 (`A1`, `A3`, `A5`, `R4`, `U1`) | 7 novos clips humanoides (`Die`, `StrafeLeft`, `StrafeRight`, `Carry`, `Swim`, `Block`, `Interact`), sockets automáticos (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`), checagem de foot-slide/chão (`foot_contact` + `rig_findings`), export granular `?clips=` (Blender/API/MCP/CLI) e comparador lado a lado em 1 único contexto WebGL. |
+| 2026-12-20 | `4e6c843` | Onda 2 (`A1`, `A3`, `A5`, `R4`, `U1`) | 7 novos clips humanoides (`Die`, `StrafeLeft`, `StrafeRight`, `Carry`, `Swim`, `Block`, `Interact`), sockets automáticos (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`), checagem de foot-slide/chão (`foot_contact` + `rig_findings`), export granular `?clips=` (Blender/API/MCP/CLI) e comparador lado a lado em 1 único contexto WebGL. |
+| 2026-12-20 | *(este commit)* | Onda 3 (`M3`, `M4`, `A2`, `M5`) | Auditor técnico de projeto (`audit_pack`), ícones 2D RGBA transparentes (`render_icon` reutilizando `view.py`), retargeting automático de `.bvh`/Mixamo `.fbx` para R15 (`import_animation` / `retarget.py`) e nova skill `3dengine-game-pack` (MCP agora com 30 ferramentas e 7 skills linkadas). |

@@ -58,7 +58,7 @@ Para agentes que carregam skills (Claude Code), `3de install-skill` instala a me
 
 Depois de atualizar o código, reinicie o servidor e abra uma conversa nova no cliente: os dois só carregam o código ao iniciar. O `get_status` avisa quando o servidor no ar é mais antigo que o disco.
 
-## Ferramentas expostas (27)
+## Ferramentas expostas (30)
 
 ### Sistema, armazenamento e projetos
 - `get_status` — traz `warnings` (por exemplo, servidor rodando código antigo ou pesos `pbr` faltando) e verifica servidor, GPU/VRAM, LLM, Visão, gerador de imagem, provedores com chave salva, Blender, pacote de modelos, prontidão do PBR híbrido (`pbr.available`, `pbr.backend`), se o Pixal3D (override manual opcional) está instalado (`pixal3d.available`) e fila.
@@ -88,7 +88,7 @@ Os renders de modelos com textura são feitos sem sombreado, para a cor vista se
 - `edit_model_image` — edita o conteúdo da imagem base via IA de imagem e reconstrói o 3D.
 - `rig_model` — cria ou refaz o esqueleto automático (`auto`, `humanoid` R15, `bird` para aves/galinhas, `quadruped` para 4 patas ou `serpent` para corpos sem patas como cobra, minhoca e enguia) + animações (incluindo `Fly` para aves), usando opcionalmente a camada multimodal `vision` (`ai_rig=True`), `regions` da grade `0..1` e `arm_lift="low"`.
 - `inspect_rig` — julga um esqueleto pronto, de graça e sem rodar o Blender: devolve as juntas em coordenadas `0..1` do mapa do corpo (as mesmas que `rig_model(guidance=...)` recebe de volta), tipo, pose, qualidade, `findings` (o que um programa consegue ver de errado, com como corrigir) e duas imagens: a folha ortográfica 3 vistas (`FRONT (u, v) | SIDE (uy, v) | BACK (1-u, v)` com grade `0..1`, ossos e juntas rotuladas) e as poses de teste.
-- `read_skill` — lê um roteiro Markdown linkado do agente (o mesmo texto das skills instaláveis e dos recursos `3dengine://skill/*`): `3dengine`, `3dengine-texture`, `3dengine-retopo`, `3dengine-workbench`, `3dengine-rigging` e `3dengine-animation`. Sem argumento lista os roteiros.
+- `read_skill` — lê um roteiro Markdown linkado do agente (o mesmo texto das skills instaláveis e dos recursos `3dengine://skill/*`): `3dengine`, `3dengine-texture`, `3dengine-retopo`, `3dengine-workbench`, `3dengine-rigging`, `3dengine-animation` e `3dengine-game-pack`. Sem argumento lista os roteiros.
 - `view_model` — a câmera do agente (grátis, só leitura, Blender, 5–20 s, com cache): o modelo pronto de **qualquer ângulo** (`yaw` 0 frente, 90 lado direito do modelo, 180 costas; `elev`, `zoom`, recorte `box` `[u0,v0,u1,v1]` na mesma grade 0..1 do `inspect_rig`), **em qualquer quadro de qualquer animação** (`clip` + `frame`, ou `preset="clip"` com `frames` quadros de um ciclo), com uma **pose de ossos** sua (`pose={osso: [rx,ry,rz]}` em graus, somada à animação) e com sombreado `textured`, `clay` (argila cinza: mostra forma e rasgos que a textura esconde), `weights` (mapa de calor dos pesos de **um** osso, azul 0 → vermelho 1) ou `skeleton` (ossos dentro de um corpo fantasma). Presets: `turntable` (4 ângulos), `turntable8`, `front_back`, `clip`, `weights`; ou até 16 câmeras em `views`. A resposta lista `bones` (nome, pai, posição 0..1), `clips` (nome e quadros), limites e triângulos, mais a imagem com um rótulo por quadro.
 - `stylize_model` — aplica ou remove estilo retrô (`psx`, `pixel`, `lowres`, `none`) sem refazer malha nem esqueleto.
 - `reprocess_model` — altera orçamento de triângulos (`target_tris`), modo facetado (`flat`) e refino de silhueta (`silhouette_refine`) a partir da malha densa (modelos do Pixal3D são gerados de novo com a mesma imagem e semente).
@@ -97,6 +97,9 @@ Os renders de modelos com textura são feitos sem sombreado, para a cor vista se
 
 ### Exportação e ciclo de vida
 - `export_model` — exporta em `glb`, `roblox` (studs + R15), `godot` (`SkeletonProfileHumanoid`), `fbx_lod` (Unity Humanoid + LODs), `unreal` (UE Mannequin + LODs + `UCX_`), `fbx`, `obj`, `gltf`, `stl`, `ply` ou `usdz`, com filtro opcional `clips=[...]` para levar só as animações necessárias (e preservando os sockets `HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`!).
+- `audit_pack` — audita um projeto inteiro para o target escolhido (`roblox`, `godot`, `unity`, `unreal`, `print3d`, `free`), devolvendo `score`/`grade`, triângulos totais, VRAM estimada de texturas, cobertura PBR/retopo, sockets, `foot_contact` e alertas acionáveis.
+- `render_icon` — renderiza um ícone 2D RGBA transparente do modelo pronto via Blender (devolve inline e opcionalmente salva em `output_path`), ideal para inventário/UI de jogos.
+- `import_animation` — faz retargeting automático de `.bvh` ou Mixamo `.fbx` para um modelo com esqueleto (mapeamento R15 + escala pelo quadril), gerando um novo GLB com o clip adicionado em `NLA_TRACK` e preservando clips/sockets existentes.
 - `rename_model` — renomeia o modelo e todas as suas versões derivadas.
 - `retry_job` — reenvia um job que falhou ou foi cancelado com os mesmos parâmetros.
 - `cancel_job` — cancela um job na fila ou em execução.
@@ -163,6 +166,7 @@ O app traz um conjunto de roteiros interligados para o agente (em `cli/SKILL.md`
 - `3dengine://skill/3dengine-workbench` — câmera livre e QA visual: `view_model`, `inspect_model`, `inspect_rig`, `clay`, `weights` e receitas.
 - `3dengine://skill/3dengine-rigging` — esqueleto completo: arquétipos, juntas `0..1`, `rig_findings`, `guidance`, `regions` e ciclo de correção.
 - `3dengine://skill/3dengine-animation` — clips por arquétipo, loops, pose neutra e revisão do movimento.
+- `3dengine://skill/3dengine-game-pack` — auditoria de pacote (`audit_pack`), ícones RGBA (`render_icon`), retarget BVH/Mixamo (`import_animation`) e export por clips.
 
 ### Recomendações automáticas de motor
 

@@ -38,6 +38,7 @@ flowchart LR
 | Câmera livre, `clay`, `weights`, `compare_models`, QA visual | [3dengine-workbench](skills/3dengine-workbench/SKILL.md) | `read_skill("3dengine-workbench")` / `3dengine://skill/3dengine-workbench` |
 | Esqueleto (R15, ave, quadrúpede, serpente), `guidance`, `regions` | [3dengine-rigging](skills/3dengine-rigging/SKILL.md) | `read_skill("3dengine-rigging")` / `3dengine://skill/3dengine-rigging` |
 | Revisão de clips, loops, pose neutra antes de exportar | [3dengine-animation](skills/3dengine-animation/SKILL.md) | `read_skill("3dengine-animation")` / `3dengine://skill/3dengine-animation` |
+| Auditoria de pacote, ícones 2D RGBA, retarget BVH/Mixamo | [3dengine-game-pack](skills/3dengine-game-pack/SKILL.md) | `read_skill("3dengine-game-pack")` / `3dengine://skill/3dengine-game-pack` |
 
 ## 1. Antes de tudo
 

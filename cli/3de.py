@@ -820,6 +820,39 @@ def cmd_get(args) -> int:
     return 0
 
 
+def cmd_audit(args) -> int:
+    pid = project_of(args.project)["id"]
+    r = api("GET", f"/api/projects/{pid}/audit?target={urllib.parse.quote(args.target)}")
+    lines = [
+        f"auditoria ({r['target']}): nota {r['score']}/100 ({r['grade']}) · {r['asset_count']} asset(s)",
+        f"  triângulos: {r['total_tris']:,} · VRAM texturas est.: {r['estimated_tex_vram_mb']:.1f} MB · PBR: {r['pbr_ready_pct']:.0f}%",
+        f"  retopo: {r['retopo_count']} · rigados: {r['rigged_count']} · sockets: {r['sockets_total']} · alertas: {len(r['warnings'])}",
+    ]
+    for w in r["warnings"][:12]:
+        lines.append(f"  - [{w['job_id']}] {w['title']}: {w['warning']}")
+    out(args, r, "\n".join(lines))
+    return 0
+
+
+def cmd_icon(args) -> int:
+    dest = Path(args.out or f"{args.job}_icon.png").expanduser().resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    url = f"/api/jobs/{args.job}/icon?size={args.size}&yaw={args.yaw}&elev={args.elev}"
+    f = download(url, dest)
+    out(args, {"path": str(f)}, f"ícone salvo: {f}")
+    return 0
+
+
+def cmd_anim_import(args) -> int:
+    src = Path(args.file).expanduser().resolve()
+    if not src.is_file():
+        raise CliError(f"arquivo não encontrado: {src}")
+    body, ctype = multipart({"name": args.name or ""}, [("file", src)])
+    r = json.loads(request("POST", f"/api/jobs/{args.job}/retarget", body, ctype, timeout=240))
+    out(args, r, f"retarget ok: clip={r['clip']} ({r['frames']} frames, {r['mapped_bones']} ossos) -> {r['model_url']}")
+    return 0
+
+
 def cmd_fetch(args) -> int:
     f = fetch_image(args.url, Path(args.out or ROOT / "storage" / "inspiracao"))
     out(args, {"path": str(f)}, f"salvo: {f}")
@@ -1210,6 +1243,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--fmt", choices=FORMATS, default="glb")
     p.add_argument("--clips", help="lista separada por vírgula dos clips a manter no export (ex.: Idle,Walk,Run)")
     p.add_argument("--out", help="pasta ou caminho do arquivo (padrão: pasta atual)")
+
+    p = add("audit", cmd_audit, "audita triângulos, VRAM estimada, PBR, retopo, sockets e alertas de um projeto")
+    p.add_argument("-p", "--project", help="id ou nome do projeto (padrão: o mais recente)")
+    p.add_argument("--target", choices=TARGETS, default="roblox")
+
+    p = add("icon", cmd_icon, "renderiza ícone 2D RGBA transparente do modelo (inventário/UI)")
+    p.add_argument("job")
+    p.add_argument("--size", type=int, default=256)
+    p.add_argument("--yaw", type=float, default=35.0)
+    p.add_argument("--elev", type=float, default=18.0)
+    p.add_argument("--out", help="caminho do PNG")
+
+    p = add("anim-import", cmd_anim_import, "retarget de animação .bvh ou Mixamo .fbx para um modelo com esqueleto")
+    p.add_argument("job")
+    p.add_argument("file")
+    p.add_argument("--name", help="nome do novo clip")
 
     p = add("fetch", cmd_fetch, "baixa uma imagem da web (referência/inspiração)")
     p.add_argument("url")

@@ -1554,7 +1554,7 @@ def create_mcp_server(
 
     @mcp.tool(annotations=RO, structured_output=False)
     async def read_skill(
-        name: Annotated[str | None, Field(description="Skill playbook to read: 3dengine (hub/router), 3dengine-texture, 3dengine-retopo, 3dengine-workbench, 3dengine-rigging, or 3dengine-animation. Omit to list them.")] = None,
+        name: Annotated[str | None, Field(description="Skill playbook to read: 3dengine (hub/router), 3dengine-texture, 3dengine-retopo, 3dengine-workbench, 3dengine-rigging, 3dengine-animation, or 3dengine-game-pack. Omit to list them.")] = None,
     ) -> str:
         """Read a linked 3dengine Markdown playbook (same text as installable skills and `3dengine://skill/*` resources):
         router, hybrid PBR texturing, quad retopology, viewer QA, rigging conventions, and animation clips."""
@@ -1853,6 +1853,58 @@ def create_mcp_server(
         if clean_clips:
             out_res["clips"] = clean_clips
         return out_res
+
+    @mcp.tool(annotations=RO)
+    async def audit_pack(
+        project: Annotated[str | None, Field(description="Project ID or unique partial project name to audit (defaults to most recent project).")] = None,
+        target: Annotated[TargetName, Field(description="Target engine polygon budget preset: roblox | godot | unity | unreal | print3d | free.")] = "roblox",
+    ) -> dict[str, Any]:
+        """Audit all finished models in a project for triangle budgets, estimated texture VRAM, PBR/retopo coverage, sockets, foot contact, and score."""
+        proj = await _resolve_project(backend, project)
+        return await backend.json_req("GET", f"/api/projects/{proj['id']}/audit?target={urllib.parse.quote(target)}")
+
+    @mcp.tool(annotations=RO, structured_output=False)
+    async def render_icon(
+        job_id: Annotated[str, Field(description="Finished job ID to render as a transparent RGBA icon.")],
+        size: Annotated[int, Field(ge=64, le=1024, description="Square icon size in pixels (default 256).")] = 256,
+        yaw: Annotated[float, Field(description="Camera yaw angle in degrees (default 35 = 3/4 view).")] = 35.0,
+        elev: Annotated[float, Field(ge=-89, le=89, description="Camera elevation angle in degrees (default 18).")] = 18.0,
+        output_path: Annotated[str | None, Field(description="Optional file path to save the transparent PNG icon on disk.")] = None,
+    ) -> list[Any]:
+        """Render a crisp transparent RGBA 2D inventory/UI icon of a finished 3D model via Blender and return it inline."""
+        raw, _ = await backend.bytes_req(f"/api/jobs/{job_id}/icon?size={size}&yaw={yaw}&elev={elev}", timeout=180.0)
+        saved: str | None = None
+        if output_path:
+            dest = Path(output_path).expanduser().resolve()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(raw)
+            saved = str(dest)
+        return [
+            json.dumps({"job_id": job_id, "size": size, "yaw": yaw, "elev": elev, "bytes": len(raw), "path": saved}, ensure_ascii=False),
+            Image(data=raw, format="png"),
+        ]
+
+    @mcp.tool(annotations=CREATE)
+    async def import_animation(
+        job_id: Annotated[str, Field(description="Finished rigged job ID to retarget the external animation onto.")],
+        file_path: Annotated[str, Field(description="Local path to a .bvh or Mixamo .fbx animation file.")],
+        clip_name: Annotated[str | None, Field(description="Optional clip name to store inside the exported GLB NLA track.")] = None,
+    ) -> dict[str, Any]:
+        """Retarget an external BVH or Mixamo FBX animation onto a finished rigged model (R15 bone mapping), producing a new GLB keeping existing clips and sockets."""
+        p = Path(file_path).expanduser().resolve()
+        if not p.is_file():
+            raise ToolError(f"Animation file not found: {p}")
+        ext = p.suffix.lower()
+        if ext not in (".bvh", ".fbx"):
+            raise ToolError(f"Unsupported animation format '{ext}' (use .bvh or .fbx)")
+        data = p.read_bytes()
+        mime = "application/octet-stream"
+        return await backend.multipart_req(
+            f"/api/jobs/{job_id}/retarget",
+            data={"name": clip_name or ""},
+            files=[("file", (p.name, data, mime))],
+            timeout=240.0,
+        )
 
     @mcp.tool(annotations=MUTATE)
     async def rename_model(

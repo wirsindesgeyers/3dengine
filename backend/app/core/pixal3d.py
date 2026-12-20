@@ -18,6 +18,7 @@ from ..config import STORAGE_DIR
 from ..workers.manager import python_of_venv
 
 HOME_ENV = "HARNESS_PIXAL3D_HOME"
+TRELLIS2_HOME_ENV = "HARNESS_TRELLIS2_HOME"
 ENGINES = ("auto", "hunyuan", "pixal3d")
 # what "auto" sends to Pixal3D: where it measured better (faces, hair, sides and back). Flat objects,
 # packaging, text and labels were measured better on the default engine.
@@ -34,7 +35,8 @@ TRELLIS2_TEX_DEC_REL = Path("models") / "trellis2_tex" / "tex_dec_next_dc_f16c32
 def pbr_status(settings: dict | None = None, *, storage_dir: Path | None = None) -> dict:
     """Availability of the 3D PBR texture worker (`workers/texture_pbr`), preferring standalone
     TRELLIS.2-4B PBR weights (~4.2 GB, INT8 ~1.4 GB VRAM) when installed, else Pixal3D's tex_flow."""
-    root = home(settings)
+    raw_t2 = os.environ.get(TRELLIS2_HOME_ENV) or str((settings or {}).get("trellis2_path") or "").strip().strip('"')
+    root = Path(raw_t2) if raw_t2 else home(settings)
     st = status(settings)
     base = storage_dir or STORAGE_DIR
     enc = base / SHAPE_ENC_REL
@@ -143,9 +145,8 @@ def install_info(st: dict | None = None) -> dict:
 
 
 def advice_for_job(job: dict) -> dict | None:
-    """Should this finished model have been made by Pixal3D? None when it was or when there is no reason to think so.
-    Reasons: a character/creature on the default engine, or a default-engine texture whose unseen part (the sides and
-    back) was mostly filled by averaging. `how` is what to call; whether it is installed is `get_status().pixal3d`."""
+    """Should this finished model have used the hybrid PBR texture stage (or optional Pixal3D override)?
+    None when it already ran with `texture_pbr`/`pixal3d`, or when there is no reason to think so."""
     res = job.get("result") or {}
     if job.get("status") != "done" or any(
         s.get("worker", "").startswith("pixal3d") or s.get("worker") == "texture_pbr" for s in res.get("stages", [])
@@ -156,15 +157,15 @@ def advice_for_job(job: dict) -> dict | None:
     seen = metrics.get("texture_seen")
     reasons = []
     if params.get("preset") in AUTO_KINDS and params.get("texture") is not False:
-        reasons.append(f"it is a {params['preset']}: Pixal3D gives clean sides and back")
+        reasons.append(f"it is a {params['preset']}: legacy multiview texturing blurs unseen sides/backs")
     if isinstance(seen, (int, float)) and seen < SMEARED_BELOW and params.get("paint") != "faces":
         reasons.append(f"only {seen:.0%} of its texture was seen by a camera, the rest is a blurred colour average")
     if not reasons:
         return None
     return {
-        "engine": "pixal3d",
+        "engine": "trellis2_pbr",
         "why": "; ".join(reasons),
-        "how": "Worth a try, not a certainty (boxy or flat hard-surface things are often better in the default engine): "
-               "regenerate_model(job_id, engine='pixal3d') and compare with compare_models. If get_status().pixal3d.available "
-               "is false it is not installed: tell the user and give get_status().pixal3d.install (steps, size, needs).",
+        "how": "Prefer the hybrid Hunyuan3D-2 + TRELLIS.2-4B PBR weights (~4.2 GB MIT, INT8 ~1.4 GB VRAM) in the "
+               "`standard` pack (`get_status().pbr`). Only if you need sculpted 3D back geometry (e.g. a shield handle), "
+               "try `regenerate_model(job_id, engine='pixal3d')` and compare with `compare_models`.",
     }

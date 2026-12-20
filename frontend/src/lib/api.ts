@@ -53,11 +53,18 @@ export interface CreateJobOptions {
   engine?: string;
 }
 
-export function createJob(file: File | null, opts: CreateJobOptions, refs?: File[], views?: File[]): Promise<Job> {
+export function createJob(
+  file: File | null,
+  opts: CreateJobOptions,
+  refs?: File[],
+  views?: File[],
+  turnaround?: File | null,
+): Promise<Job> {
   const form = new FormData();
   if (file) form.append("file", file);
   for (const r of refs ?? []) form.append("refs", r);
   for (const v of views ?? []) form.append("views", v);
+  if (turnaround) form.append("turnaround", turnaround);
   for (const [k, v] of Object.entries(opts)) {
     if (v !== null && v !== undefined && v !== "") form.append(k, String(v));
   }

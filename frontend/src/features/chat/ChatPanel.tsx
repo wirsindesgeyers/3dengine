@@ -19,6 +19,7 @@ const ACTION_LABEL: Record<string, string> = {
   reprocess: "Malha refeita",
   quality: "Mais detalhe",
   rig: "Esqueleto",
+  retopo: "Retopologia quad",
   stylize: "Estilo da textura",
 };
 
@@ -126,12 +127,18 @@ export default function ChatPanel({ project }: { project: Project }) {
         let first: Job | null = null;
         for (let i = 0; i < m.files.length; i++) {
           const f = m.files[i].file;
-          const j = await createJob(f, createOptions(m.opts, project, f, {
-            description: m.text || undefined,
-            note: i === 0 && m.text ? m.text : undefined,
-            focus_box: i === 0 && m.focus ? m.focus.map((v) => v.toFixed(4)).join(",") : null,
-            batch: m.opts.batch || i > 0,
-          }));
+          const j = await createJob(
+            f,
+            createOptions(m.opts, project, f, {
+              description: m.text || undefined,
+              note: i === 0 && m.text ? m.text : undefined,
+              focus_box: i === 0 && m.focus ? m.focus.map((v) => v.toFixed(4)).join(",") : null,
+              batch: m.opts.batch || i > 0,
+            }),
+            undefined,
+            undefined,
+            i === 0 ? m.turnaround : null,
+          );
           first ??= j;
         }
         if (first) select(first.id);

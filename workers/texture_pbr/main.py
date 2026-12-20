@@ -6,7 +6,7 @@ the input RGBA image and the mesh's own encoded shape latent, then bakes it onto
 
 Runs in the Pixal3D venv (`external = "pixal3d"`), loading one network at a time on GPU so
 it fits comfortably in 8 GB VRAM. On <= 9 GB cards, resolution automatically steps down from
-1024 to keep surface tokens under `max_tokens` (~13,500), avoiding shared-memory slowdowns.
+1024 to keep surface tokens under `max_tokens` (~11,500), avoiding shared-memory slowdowns.
 
 params:
   mesh          mesh to texture (postprocess output or existing GLB, Y-up, front +Z)
@@ -38,7 +38,7 @@ SHAPE_ENC_REL = Path("models") / "trellis2_shape_enc" / "shape_enc_next_dc_f16c3
 TRELLIS2_TEX_FLOW_REL = Path("models") / "trellis2_tex" / "slat_flow_imgshape2tex_dit_1_3B_1024_bf16"
 TRELLIS2_TEX_DEC_REL = Path("models") / "trellis2_tex" / "tex_dec_next_dc_f16c32_fp16"
 RESOLUTION_LADDER = (1024, 896, 768, 640, 512)
-AUTO_MAX_TOKENS_8GB = 13_500
+AUTO_MAX_TOKENS_8GB = 11_500
 AUTO_MAX_TOKENS_BIG = 32_000
 TRELLIS2_DEFAULT_NORM = {
     "shape": {

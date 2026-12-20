@@ -28,6 +28,24 @@ def test_pbr_status_requires_pixal3d_and_shape_encoder(tmp_path, monkeypatch):
     assert not st_no_p3d["available"] and "venv" in st_no_p3d["missing"]
 
 
+def test_pbr_status_honors_trellis2_home_override(tmp_path, monkeypatch):
+    monkeypatch.setattr(pixal3d, "STORAGE_DIR", tmp_path)
+    monkeypatch.setattr(pixal3d, "status", lambda s=None: {"available": False, "path": str(tmp_path / "p3d"), "missing": ["venv"]})
+    t2_home = tmp_path / "standalone_t2"
+    (t2_home / "venv" / "Scripts").mkdir(parents=True)
+    (t2_home / "venv" / "Scripts" / "python.exe").write_bytes(b"")
+    (t2_home / "venv" / "bin").mkdir(parents=True)
+    (t2_home / "venv" / "bin" / "python").write_bytes(b"")
+    (t2_home / "app" / "pixal3d" / "staged").mkdir(parents=True)
+    for rel in (pixal3d.SHAPE_ENC_REL, pixal3d.TRELLIS2_TEX_FLOW_REL, pixal3d.TRELLIS2_TEX_DEC_REL):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"ok")
+    monkeypatch.setenv(pixal3d.TRELLIS2_HOME_ENV, str(t2_home))
+    st = pixal3d.pbr_status()
+    assert st["available"] and st["backend"] == "trellis2" and st["path"] == str(t2_home)
+
+
 def test_choose_pipeline_routes_hunyuan_to_pbr_when_enabled():
     assert choose_pipeline("a.jpg", False, texture=True, pbr=True) == "image_to_3d_pbr"
     assert choose_pipeline("a.png", True, texture=True, pbr=True) == "rgba_to_3d_pbr"

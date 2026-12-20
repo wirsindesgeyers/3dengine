@@ -144,8 +144,9 @@ async def test_mcp_picture_as_is_variations_and_comparison(mcp_env, monkeypatch)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as c:
             await c.put("/api/settings", json={"image": {"provider": "openai", "api_key": "sk-test-1234"}})
             status = json.loads((await mcp.call_tool("get_status", {"auto_start": False})).content[0].text)
-            # a missing Pixal3D is said out loud, with what to download (the agent can tell the user)
-            assert len(status["warnings"]) == 1 and "Pixal3D" in status["warnings"][0]
+            # when neither hybrid PBR nor Pixal3D is installed, get_status says so with how to fetch the standard pack
+            assert len(status["warnings"]) == 1 and "TRELLIS.2" in status["warnings"][0]
+            assert status["pbr"]["available"] is False
             install = status["pixal3d"]["install"]
             assert "git clone" in install["steps"] and str(tmp_path / "no-pixal3d") in install["steps"] and install["missing"]
             # a new version on GitHub reaches the agent too, with how the user updates
@@ -454,8 +455,12 @@ def test_cli_picture_as_is_variations_and_skill_install(monkeypatch, capsys, tmp
     text = skill.read_text(encoding="utf-8")
     assert "create_model(image=" in text and str(cli.ROOT) in text and "<pasta-do-3dengine>" not in text
     assert [f.read_text(encoding="utf-8") for f in skill.parent.glob("*.bak")] == ["old skill"]
-    for name in ("3dengine-rigging", "3dengine-workbench", "3dengine-animation", "3dengine-texture"):
-        assert (tmp_path / name / "SKILL.md").read_text(encoding="utf-8").startswith("---")
+    for name in ("3dengine-rigging", "3dengine-workbench", "3dengine-animation", "3dengine-texture", "3dengine-retopo"):
+        installed = (tmp_path / name / "SKILL.md").read_text(encoding="utf-8")
+        assert installed.startswith("---")
+        assert "](../3dengine/SKILL.md)" in installed
+    assert "](../3dengine-texture/SKILL.md)" in text
+    assert "](../3dengine-retopo/SKILL.md)" in text
 
     # a picture used as it is never becomes a paid redraw because the project is "geometrico"
     sent: list[bytes] = []

@@ -1047,6 +1047,11 @@ def cmd_install_skill(args) -> int:
     for name, src in sources.items():
         dest = base / name / "SKILL.md"
         text = src.read_text(encoding="utf-8").replace("<pasta-do-3dengine>", str(ROOT))
+        # Installed layout puts every skill as a sibling directory under <base>/<name>/SKILL.md.
+        if name == "3dengine":
+            text = text.replace("](skills/", "](../")
+        else:
+            text = text.replace("](../../SKILL.md)", "](../3dengine/SKILL.md)")
         backup = None
         if dest.is_file() and dest.read_text(encoding="utf-8") != text:
             backup = dest.with_name(f'SKILL.{time.strftime("%Y%m%d-%H%M%S")}.bak')

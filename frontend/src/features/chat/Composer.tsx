@@ -97,6 +97,7 @@ export function createOptions(o: CreateOpts, p: Project, file: File | null, extr
 export interface Outgoing {
   text: string;
   files: Attachment[];
+  turnaround?: File | null;
   multiRef?: boolean;
   multiViews?: boolean;
   make34?: boolean;
@@ -120,6 +121,8 @@ export default function Composer({ project, job, sending, onSend }: {
   const [files, setFiles] = useState<Attachment[]>([]);
   const [multiMode, setMultiMode] = useState<"views" | "refs" | "batch">("views");
   const [make34, setMake34] = useState(false);
+  const [turnaround, setTurnaround] = useState<File | null>(null);
+  const turnInputRef = useRef<HTMLInputElement>(null);
   const [focus, setFocus] = useState<Box | null>(null);
   const [opts, setOpts] = useState<CreateOpts>(() => optsOf(project));
   const [region, setRegion] = useState<Box | null>(null);
@@ -232,6 +235,7 @@ export default function Composer({ project, job, sending, onSend }: {
     const ok = await onSend({
       text: sent.trim(),
       files,
+      turnaround: files.length === 1 ? turnaround : null,
       multiRef,
       multiViews,
       make34: singleImage34 && imageAI && make34,
@@ -244,6 +248,7 @@ export default function Composer({ project, job, sending, onSend }: {
     files.forEach((f) => f.url && URL.revokeObjectURL(f.url));
     setFiles([]);
     setMake34(false);
+    setTurnaround(null);
     setFocus(null);
     setRegion(null);
     setPop(null);
@@ -344,6 +349,24 @@ export default function Composer({ project, job, sending, onSend }: {
               {textured && opts.paint !== "faces" && (
                 <Toggle checked={opts.ai_back && imageAI} disabled={!imageAI} onChange={(v) => setOpts({ ...opts, ai_back: v })}
                   label="Desenhar as costas com IA" />
+              )}
+              {textured && opts.paint !== "faces" && files.length === 1 && (
+                <div className="opt-row">
+                  <span className="opt-label">Turnaround (4 vistas, grátis)</span>
+                  <div className="opt-ctl" style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    <button type="button" className="chip-btn" onClick={() => turnInputRef.current?.click()}
+                      title="Anexar folha com frente/direita/costas/esquerda para projetar sobre o PBR híbrido sem custo de API">
+                      {turnaround ? `✓ ${turnaround.name.slice(0, 14)}` : "Anexar folha"}
+                    </button>
+                    {turnaround && (
+                      <button type="button" className="icon-btn sm" onClick={() => setTurnaround(null)} aria-label="Remover turnaround">
+                        <IconX size={11} />
+                      </button>
+                    )}
+                    <input ref={turnInputRef} type="file" hidden accept=".png,.jpg,.jpeg,.webp"
+                      onChange={(e) => { setTurnaround(e.target.files?.[0] ?? null); e.target.value = ""; }} />
+                  </div>
+                </div>
               )}
               <Toggle checked={opts.silhouette_refine} onChange={(v) => setOpts({ ...opts, silhouette_refine: v })}
                 label="Ajustar bordas à imagem" hint="Alinha o contorno da malha com a silhueta de entrada" />

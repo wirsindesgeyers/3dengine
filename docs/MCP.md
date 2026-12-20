@@ -61,7 +61,7 @@ Depois de atualizar o código, reinicie o servidor e abra uma conversa nova no c
 ## Ferramentas expostas (27)
 
 ### Sistema, armazenamento e projetos
-- `get_status` — traz `warnings` (por exemplo, servidor rodando código antigo) e verifica servidor, GPU/VRAM, LLM, Visão, gerador de imagem, provedores com chave salva, Blender, pacote de modelos, se o Pixal3D (segundo motor) está instalado (`pixal3d.available`) e fila.
+- `get_status` — traz `warnings` (por exemplo, servidor rodando código antigo ou pesos `pbr` faltando) e verifica servidor, GPU/VRAM, LLM, Visão, gerador de imagem, provedores com chave salva, Blender, pacote de modelos, prontidão do PBR híbrido (`pbr.available`, `pbr.backend`), se o Pixal3D (override manual opcional) está instalado (`pixal3d.available`) e fila.
 - `manage_storage` — verifica uso de disco (modelos, criações, caches) e opcionalmente limpa caches reconstruíveis (`clean_cache=True`).
 - `list_projects` — lista projetos, destino (`roblox`, `godot`, `unity`, `print3d`, `free`), visual padrão e contagem.
 - `get_project` — lê as configurações completas e os modelos recentes de um projeto.
@@ -88,7 +88,7 @@ Os renders de modelos com textura são feitos sem sombreado, para a cor vista se
 - `edit_model_image` — edita o conteúdo da imagem base via IA de imagem e reconstrói o 3D.
 - `rig_model` — cria ou refaz o esqueleto automático (`auto`, `humanoid` R15, `bird` para aves/galinhas, `quadruped` para 4 patas ou `serpent` para corpos sem patas como cobra, minhoca e enguia) + animações (incluindo `Fly` para aves), usando opcionalmente a camada multimodal `vision` (`ai_rig=True`), `regions` da grade `0..1` e `arm_lift="low"`.
 - `inspect_rig` — julga um esqueleto pronto, de graça e sem rodar o Blender: devolve as juntas em coordenadas `0..1` do mapa do corpo (as mesmas que `rig_model(guidance=...)` recebe de volta), tipo, pose, qualidade, `findings` (o que um programa consegue ver de errado, com como corrigir) e duas imagens: o esqueleto desenhado sobre o modelo (grade, ossos e juntas com nome) e as poses de teste.
-- `read_skill` — lê um roteiro do agente (o mesmo texto das skills instaláveis e dos recursos `3dengine://skill/*`): para IAs/harnesses sem suporte a skills. Sem argumento lista os roteiros.
+- `read_skill` — lê um roteiro Markdown linkado do agente (o mesmo texto das skills instaláveis e dos recursos `3dengine://skill/*`): `3dengine`, `3dengine-texture`, `3dengine-retopo`, `3dengine-workbench`, `3dengine-rigging` e `3dengine-animation`. Sem argumento lista os roteiros.
 - `view_model` — a câmera do agente (grátis, só leitura, Blender, 5–20 s, com cache): o modelo pronto de **qualquer ângulo** (`yaw` 0 frente, 90 lado direito do modelo, 180 costas; `elev`, `zoom`, recorte `box` `[u0,v0,u1,v1]` na mesma grade 0..1 do `inspect_rig`), **em qualquer quadro de qualquer animação** (`clip` + `frame`, ou `preset="clip"` com `frames` quadros de um ciclo), com uma **pose de ossos** sua (`pose={osso: [rx,ry,rz]}` em graus, somada à animação) e com sombreado `textured`, `clay` (argila cinza: mostra forma e rasgos que a textura esconde), `weights` (mapa de calor dos pesos de **um** osso, azul 0 → vermelho 1) ou `skeleton` (ossos dentro de um corpo fantasma). Presets: `turntable` (4 ângulos), `turntable8`, `front_back`, `clip`, `weights`; ou até 16 câmeras em `views`. A resposta lista `bones` (nome, pai, posição 0..1), `clips` (nome e quadros), limites e triângulos, mais a imagem com um rótulo por quadro.
 - `stylize_model` — aplica ou remove estilo retrô (`psx`, `pixel`, `lowres`, `none`) sem refazer malha nem esqueleto.
 - `reprocess_model` — altera orçamento de triângulos (`target_tris`), modo facetado (`flat`) e refino de silhueta (`silhouette_refine`) a partir da malha densa (modelos do Pixal3D são gerados de novo com a mesma imagem e semente).
@@ -134,10 +134,10 @@ Um braço colado ao tronco vira uma peça só com ele: ao levantar o braço, o o
 - `pose` não vale para `views` (suas próprias imagens) nem para malha pronta.
 - O esqueleto mede a pose em que o modelo veio e devolve `body_pose` (`arms`: `t_pose` | `a_pose` | `arms_down` | `arms_up` | `unknown`, `arm_angle_deg`, `arms_apart`) e `warnings` quando os braços estão colados. Num modelo em T/A-pose, os clipes (Idle, Walk, Run…) partem dos braços para baixo; o modelo em si continua em T-pose.
 
-### Os dois motores 3D (`engine`)
-- `hunyuan` (padrão, 2–3 min) e `pixal3d` (opcional, 3–8 min; instalação em [PIXAL3D.md](PIXAL3D.md)).
-- `auto`, o padrão dos projetos, manda ao Pixal3D só `character`/`creature` com textura; veículos e outros props volumosos peça com `engine="pixal3d"`.
-- Pixal3D: melhor em rosto, cabelo, lados e costas; pior em objeto chapado, embalagem, transparente, texto e rótulo; o que a câmera vê recebe a própria imagem, o resto é inventado pelo modelo (com a cor puxada para a dela).
+### Os motores 3D (`engine`)
+- `auto` (padrão dos projetos): quando os pesos PBR estão instalados (`get_status().pbr.available`), usa o pipeline híbrido único **Hunyuan3D-2 + TRELLIS.2-4B INT8 PBR** (~1–3 min, malha reta, PBR 360° com ORM/AO, OKLab + feathering e suporte a `turnaround` gratuito). Sem os pesos PBR, cai para o Pixal3D em `character`/`creature` (se instalado) ou para `texture_hy3d`.
+- `hunyuan`: força o pipeline Hunyuan3D-2 (com PBR híbrido quando disponível).
+- `pixal3d` (override manual opcional, 3–8 min; instalação em [PIXAL3D.md](PIXAL3D.md)): útil quando você precisa explicitamente de geometria 3D esculpida atrás (ex.: alça de escudo).
 - Num modelo do Pixal3D não há `retexture_model` nem `regenerate_model(mode="quality")`: use `variation` (com `engine="hunyuan"` para voltar), `reprocess_model` ou `edit_model_image`.
 
 ## Resources e Prompts embutidos
@@ -153,22 +153,23 @@ Um braço colado ao tronco vira uma peça só com ele: ao levantar o braço, o o
 O teste [test_mcp_contract.py](../backend/tests/test_mcp_contract.py) roda no `pytest` local e no GitHub Actions: ele falha automaticamente se uma nova rota `/api/*`, ação em `derive()`, visual em `LOOKS`, formato em `EXPORT_FORMATS`, parâmetro de `POST /api/jobs` ou ferramenta sem documentação for adicionada sem atualizar o MCP e esta documentação.
 
 
-### Conjunto de skills
+### Conjunto de skills (framework linkado em Markdown)
 
-O app traz um conjunto de roteiros para o agente (em `cli/SKILL.md` e `cli/skills/*/SKILL.md`), instalados por `3de install-skill` em `~/.claude/skills` e também servidos pelo MCP, para harnesses que não têm skills (ferramenta `read_skill`, ou os recursos abaixo):
+O app traz um conjunto de roteiros interligados para o agente (em `cli/SKILL.md` e `cli/skills/*/SKILL.md`), instalados por `3de install-skill` em `~/.claude/skills` (com links relativos reescritos automaticamente) e servidos pelo MCP via `read_skill` ou pelos recursos abaixo:
 
-- `3dengine://skill/3dengine` — o geral: escolher o caminho, ajustar, olhar, custo, entrega.
-- `3dengine://skill/3dengine-rigging` — esqueleto completo: arquétipos, nomes de ossos e juntas, coordenadas 0..1, `rig_findings`, `guidance`, `regions`, ciclo de correção.
-- `3dengine://skill/3dengine-workbench` — como olhar e testar: `view_model`, `inspect_model`, `inspect_rig`, receitas.
-- `3dengine://skill/3dengine-animation` — clips por arquétipo, loops, revisão do movimento.
-- `3dengine://skill/3dengine-texture` — costas e lados, escolha de motor, `ai_back`, diagnóstico.
+- `3dengine://skill/3dengine` — **hub/roteador**: mapa Mermaid, escolha de rota, custo, fila e roteamento de defeitos.
+- `3dengine://skill/3dengine-texture` — pipeline híbrido PBR (ORM+AO, OKLab, feathering), `turnaround` gratuito, `geometrico` e diagnóstico de `metallic_mean`.
+- `3dengine://skill/3dengine-retopo` — retopologia quad (`retopo_model`), orçamentos, `symmetry`, QuadriFlow + preservação do canal AO do ORM.
+- `3dengine://skill/3dengine-workbench` — câmera livre e QA visual: `view_model`, `inspect_model`, `inspect_rig`, `clay`, `weights` e receitas.
+- `3dengine://skill/3dengine-rigging` — esqueleto completo: arquétipos, juntas `0..1`, `rig_findings`, `guidance`, `regions` e ciclo de correção.
+- `3dengine://skill/3dengine-animation` — clips por arquétipo, loops, pose neutra e revisão do movimento.
 
-### O sistema sugere o Pixal3D
+### Recomendações automáticas de motor
 
-O agente não precisa saber de cor qual motor é melhor:
+O agente não precisa decorar qual configuração usar:
 
-- `get_status`: se o Pixal3D não está instalado, vem um aviso em `warnings` e `pixal3d.install` com **o que baixar** (comandos, requisitos, espaço e o que falta). Conte ao usuário.
-- Todo modelo pronto feito no motor padrão traz `engine_advice` quando o Pixal3D teria feito melhor: personagem ou criatura, ou textura em que só uma parte do atlas foi vista por alguma câmera (`texture_seen` abaixo de 0,62: o resto é média borrada). `how` diz o que chamar: `regenerate_model(job_id, engine="pixal3d")` e `compare_models`.
+- `get_status`: expõe `pbr` (`available`, `backend`, `missing`). Se nem o PBR híbrido (`trellis2_shape_enc` + `trellis2_tex`, ~4,2 GB MIT) nem o Pixal3D estiverem prontos, `warnings` avisa o que baixar no pacote `standard`.
+- Modelos feitos no legado `texture_hy3d` (sem `texture_pbr` nem `pixal3d`) trazem `engine_advice` quando são `character`/`creature` ou têm `texture_seen < 0,58`, priorizando o pacote leve TRELLIS.2 PBR (e citando `pixal3d` apenas como override manual para geometria 3D traseira).
 
 ### Atualizações chegam ao agente
 

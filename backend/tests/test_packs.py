@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from app.core import packs
 from app.core.pipeline import Pipeline, Stage
 from test_features import client  # noqa: F401  (fixture)
@@ -124,3 +126,30 @@ def test_storage_clean_keeps_models_and_jobs(client):  # noqa: F811
     assert r["freed_bytes"] == 1500 and r["cache_bytes"] == 0
     assert not cache.exists() and not orphan.exists() and fresh.exists()
     assert (jobs_dir / job["id"] / job["input_name"]).exists()
+
+
+def test_fetch_models_plan_strips_ckpts_prefix(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app import fetch_models
+
+    class FakeApi:
+        def model_info(self, repo, files_metadata=True):
+            return SimpleNamespace(siblings=[
+                SimpleNamespace(rfilename="ckpts/shape_enc_next_dc_f16c32_fp16.safetensors", size=123),
+                SimpleNamespace(rfilename="ckpts/shape_enc_next_dc_f16c32_fp16.json", size=45),
+                SimpleNamespace(rfilename="other/ignored.bin", size=999),
+            ])
+
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", FakeApi)
+    files = fetch_models.plan(["trellis2_shape_enc"], tmp_path)
+    assert [f["file"] for f in files] == [
+        "ckpts/shape_enc_next_dc_f16c32_fp16.safetensors",
+        "ckpts/shape_enc_next_dc_f16c32_fp16.json",
+    ]
+    assert [Path(f["dest"]).relative_to(tmp_path).as_posix() for f in files] == [
+        "trellis2_shape_enc/shape_enc_next_dc_f16c32_fp16.safetensors",
+        "trellis2_shape_enc/shape_enc_next_dc_f16c32_fp16.json",
+    ]

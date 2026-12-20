@@ -1,0 +1,90 @@
+# Roadmap v2 — Branch `v2-studio`
+
+Branch de desenvolvimento de longo prazo criada a partir de `main` (`4619dbf`, PR #8) em **2026-12-20**.
+Objetivo: evoluir o 3dengine por baixo dos panos ao longo das próximas 1–3 semanas (sem abrir PR ainda) para que a próxima atualização entregue um salto claro em **qualidade 3D/PBR**, **rig colaborativo com o harness**, **animação**, **interface (UI)**, **MCP** e **capacidades para jogos**.
+
+> **Regras da branch (`v2-studio`):**
+> - Commits frequentes, pequenos e testados (`uvx ruff check` + `pytest`).
+> - Backend nunca importa `torch`; API ↔ MCP ↔ CLI ↔ docs ↔ `test_mcp_contract.py` sempre sincronizados.
+> - Manter orçamento de hardware alvo: **RTX 4060 8 GB VRAM / 16 GB RAM**.
+> - Atualizar o **Registro de entregas** ao final deste arquivo a cada marco concluído.
+
+---
+
+## Pilar 1 — Qualidade 3D, PBR e eficiência (8 GB VRAM)
+
+| ID | Entrega | Impacto | Esforço | Status |
+|---|---|---|---|---|
+| Q1 | **Estimativa rápida pré-`dual_grid` em `workers/texture_pbr/main.py`** — evitar o 1º `dual_grid(1024)` descartado quando a malha já vai descer para `896`/`768` | Menos segundos em props densos, menor pico de RAM/VRAM | P | ⬜ |
+| Q2 | **Controle opcional de `metallic` para orgânicos** (`metallic_max` / modo `organic` em `texture_pbr/finish.py`) — evita criaturas escuras/úmidas saírem com `metallic_mean ~0.80` | Realismo imediato em monstros/criaturas sem apagar metal real em armaduras/robôs | P | ⬜ |
+| Q3 | **Close de rosto dedicado** — render/reprojeção dedicada da região da cabeça para personagens pequenos | Olhos e expressão bem mais nítidos sem subir todo o atlas | M | ⬜ |
+| Q4 | **Simetria opcional (forma e textura)** — espelhamento controlado no eixo X para personagens/props simétricos | Elimina assimetrias acidentais de difusão | M | ⬜ |
+| Q5 | **Retoque localizado de textura (inpaint UV)** — pintar máscara no viewer ou passar `box` para reprojetar só uma região sem refazer o modelo inteiro | Iteração cirúrgica em segundos | G | ⬜ |
+| Q6 | **Pivô, escala e orientação canônicos por categoria** (base no chão `Y=0`, frente `+Z`, `scale` em metros/studs) + verificação automática | Menos ajustes manuais ao importar em Roblox/Godot/Unity/Unreal | P | ⬜ |
+
+---
+
+## Pilar 2 — Rig colaborativo (3dengine + harness do usuário, zero API paga)
+
+A grande vantagem de o usuário rodar um harness com visão (Antigravity, Claude Code, Codex, Cursor) é que o **próprio agente** pode atuar como a camada de visão e validação — sem exigir chaves pagas extras.
+
+| ID | Entrega | Impacto | Esforço | Status |
+|---|---|---|---|---|
+| R1 | **`inspect_rig` multivista (`frente + lateral + costas`) com grade `0..1`** — hoje só mostra a frente; a profundidade `uy` é chute no escuro | Agente passa a corrigir `u`, `v` **e `uy`** com precisão real, de graça | M | ⬜ |
+| R2 | **Loop assistido de rig (`rig_audit` / protocolo nas skills)** — score automático + checklist visual que guia o agente a propor `guidance` e re-testar com a mesma câmera | Muito menos rigs tortos na 1ª entrega | M | ⬜ |
+| R3 | **Mais arquétipos de esqueleto** — ex.: `winged_humanoid` (anjo/gárgula), `arachnid`/`insect` (6–8 patas), `floating` (fantasma/drone) | Abre o sistema para chefes, inimigos e criaturas não-padrão | G | ⬜ |
+| R4 | **Sockets / pontos de encaixe automáticos** (`HandR_Grip`, `HandL_Grip`, `Head_Hat`, `Back_Mount`) exportados como empties/attachments | Equipar espada, escudo, chapéu e mochila direto na engine | M | ⬜ |
+| R5 | **Ajuste interativo de juntas (gizmos) no viewer web** — arrastar juntas direto no 3D e re-rodar `rig_model(guidance=...)` | Controle fino para quem prefere mexer com o mouse | G | ⬜ |
+
+---
+
+## Pilar 3 — Animação de nível estúdio
+
+| ID | Entrega | Impacto | Esforço | Status |
+|---|---|---|---|---|
+| A1 | **Novos clips procedurais de jogo** — `Die`/`Death`, `StrafeLeft`/`StrafeRight`, `Carry`, `Swim`, `Interact`, `Block` (humanoide) + mais clips para `bird`/`quadruped`/`serpent` | Pacote completo pronto para jogo sem depender de assets externos | M | ⬜ |
+| A2 | **Importação e retargeting de BVH / Mixamo FBX** (`retarget_animation` via `rig_blender` + MCP + CLI + UI) | Usar milhares de animações prontas do Mixamo/mocap no seu personagem gerado | G | ⬜ |
+| A3 | **Seleção e exportação granular de clips** (`clips=[...]`, animação separada `.glb`/`.fbx`, bake de root motion ou in-place) | Arquivos mais leves e controle exato para Unity/Godot/Roblox/Unreal | M | ⬜ |
+| A4 | **Editor leve de pose / ajustes de animação** (intensidade de balanço, velocidade, `arm_lift`, loop on/off, preview com `pose={}`) | Personalizar energia do movimento ("pesado", "ágil", "ferido") | M | ⬜ |
+| A5 | **Qualidade de movimento e contato de pés** — checagem automática de foot-sliding e penetração no chão em `Walk`/`Run`/`Idle` | Elimina "patinação" e pés afundando antes mesmo de exportar | M | ⬜ |
+
+---
+
+## Pilar 4 — Interface (UI/UX) de próxima geração
+
+| ID | Entrega | Impacto | Esforço | Status |
+|---|---|---|---|---|
+| U1 | **Comparador lado a lado sincronizado** — dois modelos/versões com câmera espelhada (útil para sementes, antes/depois do `retopo`, PBR vs legado) | Decisão visual instantânea na web UI | M | ⬜ |
+| U2 | **Timeline de animação no viewport** — play/pause, scrubber quadro a quadro, velocidade (`0.25×`–`2×`), loop, troca rápida de clip e fundo | Revisar animações como num viewer profissional | M | ⬜ |
+| U3 | **Inspetor de canais PBR e topologia** — alternar visualização `Final | Albedo | AO | Roughness | Metallic | Normal | Wireframe | Clay` direto no 3D | Diagnóstico visual imediato (ex.: pegar `metallic` alto ou UV esticado) | M | ⬜ |
+| U4 | **Organização da biblioteca** — favoritos (`starred`), `tags`, busca, filtros (rigado, retopo, PBR, estilo) e ações em lote | Essencial quando o projeto cresce para 50–200 assets | P | ⬜ |
+| U5 | **Painel de job em tempo real mais rico** — etapas claras, VRAM de pico, ETA calibrado pelo histórico local e resumo visual do que mudou entre versões | Sensação de estúdio rápido e previsível | P | ⬜ |
+
+---
+
+## Pilar 5 — MCP, automação e expansão do workspace para jogos
+
+| ID | Entrega | Impacto | Esforço | Status |
+|---|---|---|---|---|
+| M1 | **Ferramentas MCP de animação e sockets** (`add_animation` / `retarget_animation`, `export_clips`, `set_sockets`) | Agente controla não só o mesh/rig, mas todo o pacote animado | M | ⬜ |
+| M2 | **Criação de kits/lotes consistentes** (`create_batch` por lista JSON/GDD com orçamento de triângulos por asset, estilo e paleta compartilhados) | Montar um pacote coeso de 10–30 props para um jogo inteiro | M | ⬜ |
+| M3 | **Orçamentador / auditor de performance de cena** (`audit_pack`: triângulos totais, VRAM estimada de texturas, `non_manifold`, `ao_mean`, `metallic_mean`, clips faltando) | Qualidade técnica garantida antes de subir para Roblox/Godot/Unity | P | ⬜ |
+| M4 | **Relatório de cena / prefab pronto para engine** — bundle opcional com manifest JSON, LODs, colisão convexa, ícones/thumbnails 2D transparentes dos assets (ótimo para inventário/UI de jogo!) | Conecta o 3dengine direto à UI e ao pipeline do jogo | M | ⬜ |
+| M5 | **Expansão do framework de skills** — adicionar `3dengine-game-pack` (lotes, ícones de inventário, orçamento) e exemplos de `guidance` multivista no `3dengine-rigging` | Qualquer IA conduz projetos inteiros com consistência | P | ⬜ |
+
+---
+
+## Ordem sugerida de execução (ondas)
+
+1. **Onda 1 — Base de alto impacto e custo zero (P/M):** `Q1` (pré-estimativa `dual_grid`), `Q2` (`metallic` opcional orgânico), `R1` (`inspect_rig` multivista `frente+lado+costas`), `U3` (inspetor de canais PBR/wireframe no viewport) e `U2` (timeline de animação).
+2. **Onda 2 — Estúdio de animação & jogo:** `A1` (novos clips), `A3` (seleção/export granular de clips), `A5` (checagem de foot-slide/chão), `R4` (sockets de encaixe), `U1` (comparador lado a lado).
+3. **Onda 3 — Poder de produção (grandes entregas):** `A2` (retarget Mixamo/BVH), `R3` (novos arquétipos), `M2` + `M3` + `M4` (kits consistentes, auditor de cena, ícones transparentes de inventário).
+4. **Onda 4 — Refino fino:** `Q3` (close de rosto), `Q4` (simetria), `Q5` (inpaint UV localizado), `R5` (gizmos de junta no viewer).
+
+---
+
+## Registro de entregas (`v2-studio`)
+
+| Data | Commit | Itens | Resumo |
+|---|---|---|---|
+| 2026-12-20 | *(este commit)* | Setup | Branch `v2-studio` criada a partir de `main` (`4619dbf`, PR #8) e roadmap inicial registrado. |

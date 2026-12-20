@@ -199,6 +199,21 @@ cd frontend; npm run typecheck
 
 Veja [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Contato e créditos
+
+Feito por **Kauan**. Fale comigo:
+
+- 📧 E-mail: [kauandevcontato@gmail.com](mailto:kauandevcontato@gmail.com)
+- ▶️ YouTube: [youtube.com/@kauanlanius](https://www.youtube.com/@kauanlanius)
+- 🎵 TikTok: [@kauangamedev](https://www.tiktok.com/@kauangamedev)
+
+**Vai usar o 3dengine em algum projeto, jogo ou vídeo?** Por favor, **mencione este repositório**
+([github.com/wirsindesgeyers/3dengine](https://github.com/wirsindesgeyers/3dengine)) e dê os créditos. Isso
+ajuda muito o projeto a crescer. 💙
+
+> *English:* Using 3dengine in a project, game or video? Please credit and link this repository.
+> Contact: kauandevcontato@gmail.com · [YouTube](https://www.youtube.com/@kauanlanius) · [TikTok](https://www.tiktok.com/@kauangamedev)
+
 ## Licença
 
 O código é [MIT](LICENSE). **Os modelos têm licenças próprias**: o Hunyuan3D usa a Tencent Hunyuan

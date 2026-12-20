@@ -30,7 +30,8 @@ export interface MeshMetrics {
   ao_mean?: number;
   metallic_mean?: number;
   roughness_mean?: number;
-  sockets?: { name: string; bone: string }[];
+  sockets?: { name: string; bone: string; pos?: number[] }[];
+  foot_contact?: { floor_penetration_h?: number; foot_slide_h?: number; ok?: boolean };
   watertight: boolean;
   size_bytes: number;
   dimensions_m: [number, number, number];
@@ -133,7 +134,57 @@ export interface ProjectSettings {
   candidates?: number;
   silhouette_refine?: boolean;
   engine?: Engine;
+  rules?: string[];
   export: string;
+}
+
+export interface VerifyAxis {
+  status: "pass" | "warn" | "fail" | "skip";
+  notes: string[];
+  [k: string]: unknown;
+}
+
+export interface VerifyReport {
+  job_id: string;
+  title: string;
+  target: string;
+  verdict: "pass" | "warn" | "fail";
+  score: number;
+  axes: Record<string, VerifyAxis>;
+  suggested_calls: { tool: string; args: Record<string, unknown>; why: string }[];
+  project_rules: string[];
+}
+
+export interface DiffReport {
+  before: { id: string; title: string };
+  after: { id: string; title: string };
+  deltas: Record<string, { before: number; after: number; delta: number }>;
+  clips_added: string[];
+  clips_removed: string[];
+  improved: string[];
+  regressed: string[];
+}
+
+export interface PackAuditReport {
+  target: string;
+  asset_count: number;
+  rigged_count: number;
+  retopo_count: number;
+  sockets_total: number;
+  total_tris: number;
+  estimated_tex_vram_mb: number;
+  pbr_ready_pct: number;
+  foot_contact_issues: number;
+  score: number;
+  grade: "A" | "B" | "C" | "D";
+  warnings: { job_id: string; title: string; severity: string; msg: string }[];
+}
+
+export interface ExportPackResult {
+  path: string;
+  manifest: string;
+  asset_count: number;
+  audit: { score: number; grade: string; total_tris: number; estimated_tex_vram_mb: number; pbr_ready_pct: number };
 }
 
 export interface Project {

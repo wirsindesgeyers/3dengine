@@ -1,9 +1,9 @@
-import { useRef, useState } from "react";
-import { bodyMapUrl, runJobAction } from "../../lib/api";
+import { useEffect, useRef, useState } from "react";
+import { bodyMapUrl, iconUrl, runJobAction, verifyJob } from "../../lib/api";
 import { downloadExport } from "../../lib/download";
 import { EXPORTS, TARGET_LABEL } from "../../lib/presets";
 import { useStore } from "../../lib/store";
-import { WORKER_ENGINES, WORKER_LABELS, type Job, type MeshMetrics } from "../../lib/types";
+import { WORKER_ENGINES, WORKER_LABELS, type Job, type MeshMetrics, type VerifyReport } from "../../lib/types";
 import { Disclosure } from "../../ui/Controls";
 import { IconChevron, IconDownload, IconInfo } from "../../ui/icons";
 import { useDismiss } from "../../ui/useDismiss";
@@ -27,14 +27,23 @@ export function ExportMenu({ job }: { job: Job }) {
   const target = settings?.target ?? "free";
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
+  const [pickedClips, setPickedClips] = useState<string[]>([]);
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, open, () => setOpen(false));
   const main = settings?.export ?? "glb";
+  const allClips = (job.result?.metrics?.clips ?? []).map((c) => c.name).filter(Boolean);
+
+  useEffect(() => {
+    setPickedClips([]);
+  }, [job.id]);
+
+  const toggleClip = (name: string) =>
+    setPickedClips((prev) => (prev.includes(name) ? prev.filter((c) => c !== name) : [...prev, name]));
 
   const go = async (fmt: string) => {
     setOpen(false);
     setPending(fmt);
-    await downloadExport(job, fmt);
+    await downloadExport(job, fmt, pickedClips.length ? pickedClips : undefined);
     setPending(null);
   };
 
@@ -48,6 +57,28 @@ export function ExportMenu({ job }: { job: Job }) {
       </button>
       {open && (
         <div className="menu from-top-right wide" role="menu">
+          {allClips.length > 0 && (
+            <div className="exp-clips">
+              <div className="exp-clips-head">
+                <span className="hint">Clips ({pickedClips.length || "todos"})</span>
+                {pickedClips.length > 0 && (
+                  <button type="button" className="link-btn" onClick={() => setPickedClips([])}>todos</button>
+                )}
+              </div>
+              <div className="exp-clip-list">
+                {allClips.slice(0, 18).map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`chip-btn${pickedClips.includes(c) ? " on" : ""}`}
+                    onClick={() => toggleClip(c)}
+                  >
+                    {c}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {EXPORTS.map((e) => (
             <button key={e.fmt} role="menuitem" onClick={() => go(e.fmt)}>
               <b>{e.label}</b>
@@ -85,9 +116,43 @@ function Details({ job }: { job: Job }) {
   const select = useStore((s) => s.select);
   const showToast = useStore((s) => s.showToast);
   const setOpen = useStore((s) => s.setDetailsOpen);
+  const target = useStore((s) => (job.project_id ? s.projects[job.project_id]?.settings.target : undefined)) ?? "roblox";
   const [retopoBusy, setRetopoBusy] = useState(false);
+  const [qa, setQa] = useState<VerifyReport | null>(null);
+  const [qaBusy, setQaBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setQa(null);
+    verifyJob(job.id, target)
+      .then((r) => alive && setQa(r))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [job.id, target]);
   if (!m) return <p className="hint">Sem dados deste modelo.</p>;
   const map = bodyMapUrl(job);
+
+  const runSuggested = async (tool: string, args: Record<string, unknown>) => {
+    setQaBusy(true);
+    try {
+      let next: Job | null = null;
+      if (tool === "reprocess_model") next = await runJobAction(job.id, "reprocess", { target_tris: args.target_tris });
+      else if (tool === "retopo_model") next = await runJobAction(job.id, "retopo", { target_faces: args.target_faces ?? 4000 });
+      else if (tool === "rig_model") next = await runJobAction(job.id, "rig", { animations: true });
+      if (next) {
+        setOpen(false);
+        select(next.id);
+        showToast("Correção adicionada na fila.", "ok");
+      } else {
+        showToast("Use o botão Juntas ou recrie com metallic_max=0.25.");
+      }
+    } catch (e) {
+      showToast((e as Error).message);
+    } finally {
+      setQaBusy(false);
+    }
+  };
 
   const startRetopo = async (targetFaces: number) => {
     setRetopoBusy(true);
@@ -104,6 +169,7 @@ function Details({ job }: { job: Job }) {
   };
   return (
     <>
+      {qa && <QaSummary qa={qa} busy={qaBusy} onFix={runSuggested} />}
       <dl className="facts">
         {m.tris !== undefined && <Fact k="Triângulos" v={fmtN(m.tris)} />}
         {m.quads !== undefined && m.quad_pct !== undefined && (
@@ -189,6 +255,22 @@ function Details({ job }: { job: Job }) {
           ))}
         </div>
       </div>
+      <div className="opt-row">
+        <span className="opt-label">Ícone RGBA (UI)</span>
+        <div className="opt-ctl" style={{ display: "flex", gap: 4 }}>
+          {[256, 512].map((sz) => (
+            <a
+              key={sz}
+              className="chip-btn"
+              href={iconUrl(job.id, sz)}
+              download={`${job.title || job.id}_icon_${sz}.png`}
+              title={`Baixar ícone PNG transparente ${sz}×${sz}`}
+            >
+              {sz}px
+            </a>
+          ))}
+        </div>
+      </div>
       <Disclosure label="Etapas">
         {job.result!.stages.map((s, i) => (
           <div className="stage-row" key={`${s.worker}-${i}`}>
@@ -225,6 +307,57 @@ function Fact({ k, v }: { k: string; v: string }) {
     <div>
       <dt>{k}</dt>
       <dd className="num">{v}</dd>
+    </div>
+  );
+}
+
+const AXIS_LABEL: Record<string, string> = {
+  shape_scale: "Escala",
+  pbr: "PBR",
+  topology: "Malha",
+  rig: "Rig/Pés",
+  sockets: "Sockets",
+};
+
+const FIX_LABEL: Record<string, string> = {
+  reprocess_model: "Reduzir tris",
+  retopo_model: "Retopologizar",
+  rig_model: "Refazer rig",
+};
+
+function QaSummary({
+  qa,
+  busy,
+  onFix,
+}: {
+  qa: VerifyReport;
+  busy: boolean;
+  onFix: (tool: string, args: Record<string, unknown>) => void;
+}) {
+  const actionable = qa.suggested_calls.filter((c) => c.tool in FIX_LABEL);
+  return (
+    <div className={`qa-box qa-${qa.verdict}`}>
+      <div className="qa-head">
+        <span className={`qa-badge qa-${qa.verdict}`}>{qa.verdict.toUpperCase()}</span>
+        <b className="num">{qa.score}/100</b>
+        <span className="hint">{TARGET_LABEL[qa.target as keyof typeof TARGET_LABEL] ?? qa.target}</span>
+      </div>
+      <div className="qa-axes">
+        {Object.entries(qa.axes).map(([k, v]) => (
+          <span key={k} className={`qa-axis st-${v.status}`} title={v.notes.join(" · ") || "OK"}>
+            {AXIS_LABEL[k] ?? k}
+          </span>
+        ))}
+      </div>
+      {actionable.length > 0 && (
+        <div className="qa-fixes">
+          {actionable.slice(0, 2).map((c, i) => (
+            <button key={`${c.tool}-${i}`} type="button" className="chip-btn" disabled={busy} title={c.why} onClick={() => onFix(c.tool, c.args)}>
+              {FIX_LABEL[c.tool]}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

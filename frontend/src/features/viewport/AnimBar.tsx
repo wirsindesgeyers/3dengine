@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { retargetAnimation } from "../../lib/api";
 import { GROUPS, clipLabel, isOldClipSet, type ClipInfo } from "../../lib/clips";
 import { useStore } from "../../lib/store";
 import { Scrubber } from "../../ui/Controls";
@@ -11,7 +12,7 @@ const fmtSpeed = (s: number) => `${String(s).replace(".", ",")}×`;
 
 /** Animation player at the bottom of the viewport: pick a clip from a grouped list, then
  *  play/pause, scrub, step frame by frame, slow it down, loop it, show the bones. */
-export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
+export default function AnimBar({ clips, jobId }: { clips: ClipInfo[]; jobId?: string }) {
   const clip = useStore((s) => s.clip);
   const setClip = useStore((s) => s.setClip);
   const showSkeleton = useStore((s) => s.showSkeleton);
@@ -73,7 +74,7 @@ export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
 
   return (
     <div className={`anim${clip ? " active" : ""}`} ref={ref}>
-      {listOpen && <ClipList clips={clips} current={clip} onPick={pick} />}
+      {listOpen && <ClipList clips={clips} current={clip} onPick={pick} jobId={jobId} />}
       <div className="anim-bar glass" role="group" aria-label="Animações">
         {clip ? (
           <>
@@ -133,7 +134,28 @@ export default function AnimBar({ clips }: { clips: ClipInfo[] }) {
   );
 }
 
-function ClipList({ clips, current, onPick }: { clips: ClipInfo[]; current: string | null; onPick: (n: string) => void }) {
+function ClipList({ clips, current, onPick, jobId }: { clips: ClipInfo[]; current: string | null; onPick: (n: string) => void; jobId?: string }) {
+  const showToast = useStore((s) => s.showToast);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+
+  const onFile = async (f: File | undefined) => {
+    if (!f || !jobId) return;
+    setImporting(true);
+    try {
+      const res = await retargetAnimation(jobId, f);
+      const a = document.createElement("a");
+      a.href = res.model_url;
+      a.download = `${res.clip}.glb`;
+      a.click();
+      showToast(`Animação "${res.clip}" retargetada (${res.frames} frames)!`, "ok");
+    } catch (e) {
+      showToast((e as Error).message);
+    } finally {
+      setImporting(false);
+    }
+  };
+
   return (
     <div className="menu anim-list" role="dialog" aria-label="Escolher animação">
       {GROUPS.map((g) => {
@@ -156,6 +178,16 @@ function ClipList({ clips, current, onPick }: { clips: ClipInfo[]; current: stri
       })}
       {isOldClipSet(clips) && (
         <p className="anim-old">Esqueleto antigo, com só {clips.length} animações. Peça <b>“refaz o esqueleto”</b> na conversa para ganhar as novas (cabeça, gestos, teste de articulações).</p>
+      )}
+      {jobId && (
+        <div className="anim-import-row">
+          <button type="button" className="chip-btn" disabled={importing} onClick={() => fileRef.current?.click()}
+            title="Importar e retargetar animação .bvh ou Mixamo .fbx para o esqueleto R15">
+            {importing ? "Retargetando…" : "Importar .bvh / Mixamo .fbx"}
+          </button>
+          <input ref={fileRef} type="file" hidden accept=".bvh,.fbx"
+            onChange={(e) => { onFile(e.target.files?.[0]); e.target.value = ""; }} />
+        </div>
       )}
     </div>
   );

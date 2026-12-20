@@ -67,6 +67,9 @@ def audit_jobs(jobs: list[dict[str, Any]], *, target: str = "roblox") -> dict[st
         vram_mb = _estimate_tex_vram_mb(tex_size, maps)
 
         has_pbr = bool(pbr_stage) or bool(metrics.get("pbr"))
+        is_pixal3d = params.get("engine") == "pixal3d" or any(
+            str(s.get("worker") or "").startswith("pixal3d") for s in stages
+        )
         if has_pbr:
             pbr_count += 1
         if retopo_stage:
@@ -90,7 +93,7 @@ def audit_jobs(jobs: list[dict[str, Any]], *, target: str = "roblox") -> dict[st
         if tris > per_asset_cap:
             asset_warns.append(f"tris={tris:,} exceeds {target} budget ({per_asset_cap:,})")
             penalty += 8
-        if not has_pbr and params.get("texture") is not False and params.get("paint") != "faces":
+        if not has_pbr and not is_pixal3d and params.get("texture") is not False and params.get("paint") != "faces":
             asset_warns.append("legacy multiview texture (no hybrid 3D PBR/ORM)")
             penalty += 4
         if params.get("preset") in ("character", "creature") and isinstance(met_mean, (int, float)) and met_mean > 0.65:
